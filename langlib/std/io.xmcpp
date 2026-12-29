@@ -1,0 +1,33 @@
+// langlib/std/io.xmcpp
+// 默认输入输出。对照 Go fmt.Print / fmt.Println，以及标准错误输出。
+// 规范要求：多个参数按序拼接；println 追加换行；print 不追加换行。
+
+import "./console";
+
+export void print(...args) {
+    console().print(...args);
+}
+
+export void println(...args) {
+    console().println(...args);
+}
+
+export void eprint(...args) {
+    console().eprint(...args);
+}
+
+export void eprintln(...args) {
+    console().eprintln(...args);
+}
+
+export string read_line() {
+    return console().read_line();
+}
+
+export optional<string> try_read_line() {
+    return console().try_read_line();
+}
+
+export string prompt(string message) {
+    return console().prompt(message);
+}

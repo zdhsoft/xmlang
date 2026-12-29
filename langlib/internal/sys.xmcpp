@@ -1,0 +1,19 @@
+// langlib/internal/sys.xmcpp
+// 运行时提供的系统原语。第一版由编译器/运行时绑定，用户代码不应直接导入。
+// 对照 Go：syscall/os 对标准输入输出 fd 的读写，以及 Args/Exit。
+
+export int sys_stdin();     // 0
+export int sys_stdout();    // 1
+export int sys_stderr();    // 2
+
+// 将 data 的 UTF-8 字节写入 fd，返回实际写入的字节数。失败抛出 IoError。
+export int sys_write(int fd, string data);
+
+// 从 fd 读取一行。去掉行尾换行。EOF 且无数据时返回空 optional。失败抛出 IoError。
+export optional<string> sys_read_line(int fd);
+
+export bool sys_isatty(int fd);
+export void sys_flush(int fd);
+
+export vector<string> sys_args();
+export void sys_exit(int code);

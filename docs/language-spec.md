@@ -4,7 +4,7 @@
 
 ## 1. Design Goals
 
-- No header files. Explicit `import` / `export` only.
+- No header files. Explicit `import` / `export` only, following the Node.js module style. A source file is a module; there is no `module` declaration.
 - No general-purpose preprocessor macros or text substitution. Conditional compilation is done with compile-time switches (`#define`, `#const`, `#import`, `#if*`) and compiler flags.
 - Built-in fundamental data structures: `string`, `array`, `vector`, `map`, `set`, `decimal`, `optional`, `unknown`, etc.
 - Simplified generics with constraints (instead of full C++ templates).
@@ -20,7 +20,7 @@
 ### 2.1 Source Files and Encoding
 
 - Source files are UTF-8 encoded with extension `.xmcpp`.
-- Every source file is a module. A file may begin with `module <name>;`; if omitted, the module name is the file stem. If present, the `module` declaration must be the first declaration in the file.
+- Every source file is a module, as in Node.js. The module is identified by its file name or import path. Files use `import` / `export` only; there is no `module` declaration.
 - Statements are separated by semicolons; blocks `{ ... }` do not require a trailing semicolon.
 
 ### 2.2 Comments
@@ -36,7 +36,7 @@
 - Reserved keywords include:
 
 ```text
-module import as from export
+import as from export
 struct class interface enum type
 const auto void bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 byte char f64 decimal string int uint
 array vector map set optional unknown error nil true false
@@ -116,11 +116,13 @@ A type alias introduces another name for an existing type; it does not create a 
 
 ## 3. Modules and Imports
 
-### 3.1 Module Declaration
+The module system follows Node.js: each source file is a module, and visibility is expressed with `import` / `export`. There is no `module` declaration.
+
+### 3.1 Modules
+
+Each `.xmcpp` file is a module. The module is identified by its file name or import path.
 
 ```xmcpp
-module math;
-
 export int add(int a, int b) {
     return a + b;
 }
@@ -139,7 +141,7 @@ import { add, sub } from math;
 import { add as addNum } from math;
 ```
 
-- No `#include`.
+- No `#include`. Import and export follow the Node.js style.
 - Imports may use module names or paths (`./`, `../`, `lib/`, `std.*`).
 - `as` creates a local alias; a module may be imported multiple times under different aliases.
 - Selective imports bring only the listed symbols into scope and support per-symbol aliases.
@@ -1621,11 +1623,12 @@ source.xmcpp → LLVM IR (.ll) → llc → object → link (static xmcpp runtime
 
 ## 16. Standard Library Overview
 
-The standard library is imported with `std.<name>`:
+The default library sources live in `langlib/` (the xmcpp counterpart of Go's `src/` tree). Modules are imported with `std.<name>` and resolve to that tree. Used library code is statically linked into the standalone executable.
 
 | Module | Contents |
 |--------|----------|
-| `std.io` | `println(value...)`, `print(value...)`, `eprintln(...)`, basic input |
+| `std.io` | `println(value...)`, `print(value...)`, `eprint(...)`, `eprintln(...)`, `read_line()`, `try_read_line()`, `prompt(message)` |
+| `std.console` | `Console`, `ConsoleFile`, `std_in()` / `std_out()` / `std_err()`, TTY checks, `clear()` |
 | `std.fs` | `File`, `open(path, mode="r")`, `readFile(path)`, `writeFile(path, data)`; `File` methods `read_all()`, `read_line()`, `write(s)`, `close()` |
 | `std.math` | `abs`, `min`, `max`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `floor`, `ceil`, `round`, constants `PI` |
 | `std.string` | string utility helpers not built into `string` |
@@ -1633,18 +1636,22 @@ The standard library is imported with `std.<name>`:
 | `std.json` | `to_json(value) -> string`, `from_json<T>(text) -> T` using reflection and field tags |
 | `std.http` | `http.get(url) -> Promise<Response>` (response has `.status`, `.body`); planned/optional in v0.2 |
 | `std.env` | `args() -> vector<string>`, `exit(code: int)` |
+| `std.error` | `Error`, `IoError` |
 
-- `println` accepts any printable value and prints its string representation followed by a newline; multiple arguments are concatenated/printed in order. `print` omits the trailing newline.
+- `print` / `println` / `eprintln` are prelude names: programs may call them without importing `std.io`. Explicit `import std.io` or `import std.console` is also supported.
+- `println` accepts any printable value and prints its string representation followed by a newline; multiple arguments are concatenated in order with no extra spaces. `print` omits the trailing newline. `eprintln` writes to standard error.
+- Standard streams map to fd 0/1/2. Closing a standard stream is a no-op. Console I/O failures throw `IoError`.
+- `read_line()` returns one line without the trailing newline; at EOF with no data it returns an empty string. `try_read_line()` returns an empty `optional<string>` at EOF.
 - `string(value)` converts primitives, enums, and strings; user types may implement `string to_string()` for printing/interpolation.
-- `Error` is available as a standard error type (see §10.1). File operations throw `FileError` (implements `error`) on failure.
+- `Error` is available as a standard error type (see §10.1). File and console operations throw `FileError` / `IoError` (both implement `error`) on failure.
 
 ## 17. Differences from C++
 
 | Feature | C++ | xmcpp |
 |---------|-----|-------|
-| Headers | Yes (`#include`) | No; `import` / `export` |
+| Headers | Yes (`#include`) | No; Node.js-style `import` / `export` |
 | Macros | Full preprocessor | No general macros; compile-time switches only |
-| Modules | C++20 optional | Required and simple |
+| Modules | C++20 optional | Each source file is a module; no `module` declaration |
 | `string` / `vector` | Library types | Built-in |
 | Templates | Full power + complexity | Simplified constrained generics |
 | Compilation model | Multiple TUs + link | Direct LLVM IR generation |

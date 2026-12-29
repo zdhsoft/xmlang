@@ -1865,7 +1865,8 @@ export { add, sub };
 
 **规则**
 
-- 无 `#include`，只使用 `import` / `export`。
+- 无 `#include`，`import` / `export` 参考 Node.js。
+- 每个源文件就是一个模块，不需要 `module` 声明。
 - 支持模块名和路径（相对路径 `./`、`../`；模块名在搜索路径中查找；`std.xxx` 为标准库）。
 - `as` 为本地别名，用于解决重名；同一模块可用不同别名多次导入。
 - 选择性导入 `import { ... } from ...` 只引入所需符号，并支持对单个符号起别名。
@@ -2100,8 +2101,6 @@ void main() {
 下面这个示例把多种语法糖放在一起使用（`FileError` 为实现了 `error` 接口的错误类型）：
 
 ```xmcpp
-module demo;
-
 import std.io;
 import { add, sub } from math;
 
@@ -2180,7 +2179,7 @@ void main() {
 
 | 特性 | 说明 | 参考 |
 |------|------|------|
-| 模块系统 | 每个源文件是一个模块，使用 `module` 声明 | `language-spec.md` §3 |
+| 模块系统 | `import` / `export` 参考 Node.js；每个源文件是一个模块，不需要 `module` 声明 | `language-spec.md` §3 |
 | `struct` / `class` / `interface` | `struct` 纯数据；`class` 成员函数/访问控制/单继承；`interface` 多接口实现 | `language-spec.md` §8；`requirements.md` §6 |
 | 泛型与约束 | `T max<T>(T a, T b) where T: Comparable`，单态化生成代码 | `language-spec.md` §9；`requirements.md` §8 |
 | `switch` | 支持整数和枚举分支 | `language-spec.md` §6.5；`requirements.md` §7 |

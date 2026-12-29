@@ -27,7 +27,7 @@
 - [ ] Token 定义
 - [ ] 基本字面量（整数及后缀、浮点、布尔、字符、字符串、模板字符串 `` `...${}...` ``）
 - [ ] 关键字与运算符
-- [ ] 注释、模块声明、import/export、字段 tag 反引号、装饰器 `@name`
+- [ ] 注释、import/export、字段 tag 反引号、装饰器 `@name`
 
 **验收**：
 - 能把 `void main() { println("hello"); }` 切成正确 Token
@@ -116,7 +116,7 @@ void main() {
 7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）
 8. 反射、装饰器、字段 tag 与 `std.json`
 9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）
-10. 标准库（`std.io`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.env` 等）
+10. 标准库（源码在 `langlib/`：`std.io`、`std.console`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.env` 等；控制台已提供参考实现）
 11. REPL
 12. 工具链完善（`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`xmcpp.toml`）
 

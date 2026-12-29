@@ -7,7 +7,7 @@
 | 特性 | 说明 |
 |------|------|
 | 语言名 | xmcpp（项目/仓库名 xmlang） |
-| 无头文件 | 使用 `import` / `export`，每个源文件是一个模块 |
+| 无头文件 | `import` / `export` 参考 Node.js；每个源文件是一个模块，不需要 `module` 声明 |
 | 无通用宏 | 仅保留 `#define` / `#const` / `#import` / `#if*` 编译开关，不做文本替换 |
 | 内建类型 | `string`、`vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown`、`error` 等 |
 | 内存模型 | 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算） |
@@ -20,6 +20,8 @@
 | 执行方式 | 直接运行 / 编译 / REPL |
 
 ## 模块
+
+`import` / `export` 参考 Node.js。每个 `.xmcpp` 文件就是一个模块，模块名由文件名或导入路径确定，因此不需要 `module` 声明。
 
 ```xmcpp
 import math;
@@ -195,4 +197,5 @@ void main() {
 - lambda、函数引用与成员函数引用、运算符重载
 - 语法糖：`:=`、解构、多返回值、可选链 `?.`、空值合并 `??`、`out`、块级 `break`、范围表达式、模板字符串、展开 `...`
 - 工具链：`xmcpp run`、`xmcpp build`、`xmcpp repl`；工程配置 `xmcpp.toml`
+- 默认库：源码位于 `langlib/`，通过 `std.io` / `std.console` 等导入；提供控制台打印、读行与标准错误输出
 - 构建产物：`xmcpp build` 为每个入口生成一个单一独立可执行文件（类似 Go 的 `go build`），内嵌运行时与用到的标准库，除操作系统基础系统库外不依赖额外运行时或动态库，可直接拷贝到同平台机器运行

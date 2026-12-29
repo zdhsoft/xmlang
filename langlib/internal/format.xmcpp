@@ -1,0 +1,18 @@
+// langlib/internal/format.xmcpp
+// 把可打印值格式化为字符串，并按 xmcpp 规范拼接多个参数。
+// 对照 Go fmt.Sprint / fmt.Sprintln：xmcpp 规范要求多个参数按序拼接，不插入空格。
+
+export string format_value(unknown value) {
+    if (value == nil) {
+        return "nil";
+    }
+    return string(value);
+}
+
+export string join_values(...args) {
+    string out = "";
+    for (auto a : args) {
+        out += format_value(a);
+    }
+    return out;
+}

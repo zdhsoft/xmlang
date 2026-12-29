@@ -3,7 +3,7 @@
 **xmcpp** 是一门现代、无头文件、无通用宏的 C++ 方言。
 
 设计目标：
-- 无头文件，使用 `import` / `export`（类似 Node.js）
+- 无头文件，使用参考 Node.js 的 `import` / `export`；每个源文件就是一个模块，不需要 `module` 声明
 - 无通用预处理器宏；仅保留编译开关（`#define`/`#const`/`#import`/`#if*`）与编译选项
 - 基础数据结构内建（`string`、`vector`、`map`、`set`、`decimal`、`optional`、`unknown` 等）
 - 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算）
@@ -36,6 +36,7 @@ xmcpp repl
 
 | 文档 | 说明 |
 |------|------|
+| [langlib/README.md](langlib/README.md) | 默认库源码与控制台说明 |
 | [docs/language-spec.md](docs/language-spec.md) | 语言规范（v0.2） |
 | [docs/requirements.md](docs/requirements.md) | 完整需求文档 |
 | [docs/language-overview.md](docs/language-overview.md) | 语言特性概览 |
@@ -51,6 +52,7 @@ xmcpp repl
 ```
 xmcpp/
 ├── src/                  # xmcpp 源码（未来自举用）
+├── langlib/              # 默认库源码（std.*）
 ├── lib/                  # 第三方包
 ├── dist/                 # 编译输出
 ├── compiler/             # Go 实现的编译器（第一版）
@@ -73,9 +75,13 @@ xmcpp/
 
 ## 当前状态
 
-语言设计已基本完成（规范、需求、语法糖文档已对齐），可以开始实现第一版编译器。
+语言设计已基本完成（规范、需求、语法糖文档已对齐）。默认库源码位于 `langlib/`，其中控制台与标准输入输出已实现并可测试。
 
-第一版目标：用 Go 实现能编译并运行最简单程序的编译器。
+第一版目标：用 Go 实现能编译并运行最简单程序的编译器。当前可先运行：
+
+```bash
+go test ./langlib/native
+```
 
 ---
 

@@ -1,0 +1,19 @@
+// examples/console.xmcpp
+// 控制台输入输出示例
+
+import std.console;
+import std.io;
+
+void main() {
+    println("hello xmcpp");
+    println("sum=", 1 + 2);
+
+    auto con = console();
+    con.println("stdout tty=", con.stdout_is_tty());
+    con.eprintln("this goes to stderr");
+
+    if (con.stdin_is_tty()) {
+        auto name = prompt("name: ");
+        println("hi, ", name);
+    }
+}

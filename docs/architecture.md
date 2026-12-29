@@ -47,13 +47,13 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - 负责把预处理后的源码切成 Token
 - 处理关键字、标识符、字面量（含数字后缀、`char`/`string` 转义）、运算符
 - 支持模板字符串 `` `...${expr}...` ``（可跨行；输出普通 `string` 拼接/格式化语义）
-- 识别 `module`、`import`、`export`、字段 tag 反引号字面量、装饰器 `@name`
+- 识别 `import`、`export`、字段 tag 反引号字面量、装饰器 `@name`
 
 ### 3. Parser
 - 递归下降或 Pratt Parser；生成 AST
 - 支持：
   - 函数、类、结构体、接口、枚举、类型别名
-  - `import` / `export` / `module`
+  - `import` / `export`
   - 泛型与 `where` 约束
   - lambda、函数引用、成员函数引用
   - `try`/`catch`/`finally`/`throw`、`defer`
@@ -93,6 +93,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 
 ### 6. Type Checker
 - 名称解析、模块导入解析（含相对路径、`lib/`、`std.*`）
+- `std.*` 解析到仓库 `langlib/` 默认库源码；`print`/`println`/`eprintln` 作为预置名字注入
 - 类型推导（`auto`、`:=`、lambda 返回类型）
 - 真值规则检查（数值不可隐式转 `bool`；引用/指针/接口/`optional` 可判空）
 - 泛型实例化收集、约束检查（`Equatable` / `Comparable` / `Hashable` / `Numeric`）
@@ -130,7 +131,8 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - `string` 实现（UTF-8、不可变、Copy-on-Write）
 - `decimal` 高精度实现
 - `vector` / `map` / `set` / `array` / `optional` 基础实现
-- `println` / `print` / 错误类型（`Error`、`FileError`）
+- `println` / `print` / 控制台标准流 / 错误类型（`Error`、`FileError`、`IoError`）
+- 默认库实现位于 `langlib/`（xmcpp 源码）与 `langlib/native`（当前可运行参考实现）
 - 异常运行时（throw/unwind/catch）
 - 纤程调度器与线程池（工作线程数 = CPU 逻辑核心数）
 - `Promise` 实现（resolve/reject/then/catch/all）

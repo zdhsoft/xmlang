@@ -50,6 +50,10 @@ xmlang/
 │       └── math.xmcpp
 │
 ├── src/                        # 未来用 xmcpp 写的代码（自举阶段）
+├── langlib/                    # 默认库源码（std.*），对应 Go 的 src/
+│   ├── std/                    # 对外标准库模块
+│   ├── internal/               # 库内部模块
+│   └── native/                 # 当前可运行的运行时参考实现
 ├── lib/                        # 第三方包
 └── dist/                       # 编译输出
 ```

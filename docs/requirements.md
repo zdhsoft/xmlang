@@ -10,7 +10,7 @@
 
 ## 1. 设计目标
 
-- 无头文件，仅使用 `import` / `export`
+- 无头文件，仅使用参考 Node.js 的 `import` / `export`；每个源文件就是一个模块，不需要 `module` 声明
 - 无通用预处理器宏（不做文本替换）；仅保留编译开关（`#define`/`#const`/`#import`/`#if*`）与编译选项控制条件编译
 - 基础数据结构内建
 - 简化泛型（非完整 C++ 模板），支持约束
@@ -25,7 +25,7 @@
 
 ## 2. 模块系统
 
-参考 Node.js 的导入风格，并支持别名。
+`import` / `export` 参考 Node.js：每个 `.xmcpp` 源文件就是一个模块，模块名由文件名或导入路径确定。因此不需要 `module` 声明，源文件直接通过 `import` / `export` 组织可见性，并支持别名。
 
 ### 2.1 基本导入
 
@@ -94,6 +94,7 @@ export { add, sub };
 ### 2.6 规则总结
 
 - 风格接近 Node.js 的 `import ... as ...` 和 `import { ... } from ...`
+- 不使用 `module` 声明；文件本身就是模块
 - 别名是解决重名的主要手段
 - 同一模块可被多次导入（用不同别名）
 - 循环导入编译报错
@@ -748,9 +749,12 @@ void main() {
 
 ## 15. 标准库轮廓
 
+默认库源码位于仓库 `langlib/`（对应 Go 的 `src/` 标准库树）。用户通过 `std.<name>` 导入；用到的模块与运行时一起静态链接进独立可执行文件。
+
 建议内建或标准库提供（均通过 `std.<name>` 导入）：
 
-- `std.io`：`println`、`print`、`eprintln`、基本输入输出
+- `std.io`：`println`、`print`、`eprint`、`eprintln`、`read_line`、`try_read_line`、`prompt`
+- `std.console`：控制台对象与标准流（`Console`、`ConsoleFile`、`std_in`/`std_out`/`std_err`、终端检测、清屏）
 - `std.fs`：文件操作；`File`、`open(path, mode="r")`、`readFile(path)`、`writeFile(path, data)`；`File` 方法 `read_all()`、`read_line()`、`write(s)`、`close()`；失败抛出实现 `error` 的 `FileError`
 - `std.math`：常用数学函数（`abs`、`min`、`max`、`sqrt`、`pow`、`sin`、`cos`、`tan`、`floor`、`ceil`、`round`，常量 `PI`）
 - `std.string`：字符串工具（未内建部分）
@@ -758,8 +762,9 @@ void main() {
 - `std.json`：基于反射与字段 tag 的 JSON 序列化/反序列化（`to_json`、`from_json<T>`）
 - `std.http`：HTTP 客户端（如 `http.get(url) -> Promise<Response>`；v0.2 可选/规划）
 - `std.env`：`args() -> vector<string>`、`exit(code)`
+- `std.error`：`Error`、`IoError`
 
-标准错误：`Error(string message)` 实现内建 `error` 接口（`code()` 返回 0）。`println` 支持任意可打印值；用户类型可定义 `to_string()` 供打印/模板字符串使用。
+标准错误：`Error(string message)` 实现内建 `error` 接口（`code()` 返回 0）；控制台失败使用 `IoError`。`print` / `println` / `eprintln` 作为预置名字，无需先导入即可使用。`println` 支持任意可打印值，多个参数按序拼接且不额外加空格；用户类型可定义 `to_string()` 供打印/模板字符串使用。
 
 ---
 
