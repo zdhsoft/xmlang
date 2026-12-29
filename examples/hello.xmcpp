@@ -1,0 +1,6 @@
+// examples/hello.xmcpp
+// 最简单的 xmcpp 程序
+
+void main() {
+    println("hello xmcpp");
+}
