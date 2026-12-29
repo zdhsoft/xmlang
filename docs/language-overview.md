@@ -1,17 +1,22 @@
 # xmcpp 语言特性概览
 
-> 详细规范见 `xmcpp-spec-v0.1.md`，完整需求见 `requirements.md`
+> 详细规范见 `language-spec.md`（v0.2），完整需求见 `requirements.md`，语法糖见 `syntactic-sugar.md`。
 
 ## 核心设计
 
 | 特性 | 说明 |
 |------|------|
-| 无头文件 | 使用 `import` / `export` |
-| 无通用宏 | 仅保留 `#define` / `#const` 用于编译开关 |
-| 内建类型 | `string`、`vector`、`map`、`decimal`、`error` 等 |
-| 内存模型 | 全堆分配 + 引用计数 |
-| 并发 | 纤程 + `Promise` / `await` |
-| 输出 | LLVM IR |
+| 语言名 | xmcpp（项目/仓库名 xmlang） |
+| 无头文件 | 使用 `import` / `export`，每个源文件是一个模块 |
+| 无通用宏 | 仅保留 `#define` / `#const` / `#import` / `#if*` 编译开关，不做文本替换 |
+| 内建类型 | `string`、`vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown`、`error` 等 |
+| 内存模型 | 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算） |
+| 面向对象 | `struct` 纯数据；`class` 支持方法、单继承；`interface` 多实现 |
+| 泛型 | 简化泛型 + 约束，单态化，无 SFINAE |
+| 并发 | 纤程 + `Promise` / `async` / `await`，工作线程数 = CPU 核心数 |
+| 错误处理 | 内建 `error` 接口；`try`/`catch`/`finally`/`throw`；多返回值 `[T, error]`；`optional<T>` |
+| 元编程 | 反射、装饰器、字段 tag |
+| 输出 | LLVM IR；构建产物为单一独立可执行文件（类似 Go `go build`，内嵌运行时与标准库） |
 | 执行方式 | 直接运行 / 编译 / REPL |
 
 ## 模块
@@ -29,14 +34,16 @@ export int add(int a, int b) {
 
 ## 基本类型
 
-- 整数：`i8` `i16` `i32` `i64` `i128` + 无符号版本
+- 整数：`i8` `i16` `i32` `i64` `i128` + 无符号版本（`int` 是 `i32` 别名，`uint` 是 `u32` 别名）
 - `f64`（仅 64 位浮点）
 - `decimal`（高精度十进制）
 - `string`（不可变 + Copy-on-Write）
-- `byte`、`char`（32 位 Unicode）
+- `byte`、`char`（32 位 Unicode 码点）
 - `bool`、`nil`
+- 容器：`array<T, N>`、`vector<T>`、`map<K, V>`、`set<T>`、`optional<T>`、`unknown`
+- 枚举：`enum`（不可变、可遍历、支持 `.name()`）
 
-## 函数
+## 函数与控制流
 
 ```xmcpp
 int add(int a, int b) {
@@ -49,6 +56,14 @@ void main() {
 }
 ```
 
+- C++ 风格函数定义、参数重载、可变参数 `...args`、lambda、函数引用与成员函数引用、运算符重载
+- `if` / `else`、`while`、`do-while`、传统 `for`、范围 `for`、`switch`（支持整数和枚举）
+- `break`（循环/`switch`/普通块）、`continue`、`out;` / `out label;`
+- 多返回值 `[T1, T2, ...]` 与解构 `auto [a, b]`
+- `defer`：块退出时执行，LIFO，异常/`out`/`return` 时仍执行
+- 范围表达式 `a..b`（左闭右开）与 `a..=b`（闭区间）
+- 模板字符串 `` `Hello ${name}` ``
+
 ## 类与结构体
 
 ```xmcpp
@@ -60,16 +75,37 @@ struct Point {
 class Counter {
 public:
     Counter(int v) : value(v) {}
-    int get() { return value; }
+    int get() const { return value; }
     void add(int n) { value += n; }
 private:
     int value;
 };
 ```
 
-- `struct`：只有数据成员
-- `class`：有方法和数据，成员函数默认虚函数
-- 支持接口、访问控制
+- `struct`：只有数据成员，全 public，聚合初始化，无方法/继承
+- `class`：数据 + 方法，默认 `private`，支持构造/析构、`this`、`static`、`const` 成员函数
+- 成员函数默认虚函数；支持单继承与 `super`；不支持多重类继承与抽象类
+- `interface`：只声明方法，类可实现多个接口
+- 内建 `error` 接口：`int code(); string message();`
+
+## 泛型
+
+```xmcpp
+T max<T>(T a, T b) where T: Comparable {
+    return a > b ? a : b;
+}
+
+class Box<T> {
+public:
+    Box(T v) : value(v) {}
+    T get() { return value; }
+private:
+    T value;
+};
+```
+
+- 内置约束：`Equatable`、`Comparable`、`Hashable`、`Numeric`
+- 单态化生成具体版本，同一类型参数组合全局只生成一份
 
 ## 并发
 
@@ -79,27 +115,57 @@ async string fetch(string url) {
     return data.body;
 }
 
-void main() {
+async void main() {
     auto p = fetch("https://example.com");
     auto result = await p;
     println(result);
 }
 ```
 
+- `async` 返回 `Promise<T>`；`await` 只挂起当前纤程，不阻塞工作线程
+- `Promise.resolve` / `Promise.reject` / `then` / `catch` / `Promise.all`
+- `yield;` 显式让出；v0.2 无 channel/锁原语，避免无同步的共享可变写入
+
 ## 错误处理
 
 ```xmcpp
-interface error {
-    int code();
-    string message();
-};
-
-try {
-    risky();
-} catch (error e) {
-    println(e.message());
+void main() {
+    try {
+        risky();
+    } catch (error e) {
+        println(e.message());
+    } catch (...) {
+        println("unknown error");
+    } finally {
+        println("cleanup");
+    }
 }
 ```
+
+- `throw expr`、`throw;` 重抛
+- `catch (error e)` 匹配任意实现 `error` 的类型；`catch (...)` 必须最后
+- 也可返回 `[T, error]` 或 `optional<T>`
+- `await` 被拒绝的 Promise 在 `await` 处抛出异常
+
+## 反射、装饰器与 Tag
+
+```xmcpp
+@serializable
+class User {
+public:
+    string name `json:"name"`;
+    int age `json:"age"`;
+};
+
+void main() {
+    auto info = reflect(User);
+    println(info.field("name").tag("json"));   // "name"
+}
+```
+
+- 反射：`reflect(x)` 获取类型、字段、方法、枚举成员；可读写字段、调用方法、读取装饰器与 tag
+- 装饰器：`@name` / `@name(args)`；内置 `@deprecated`、`@inline`、`@serializable`、`@required`、`@default(v)`
+- 字段 tag：Go 风格 `` `json:"name"` ``，通过 `FieldInfo.tag(key)` 读取
 
 ## 编译开关
 
@@ -107,21 +173,26 @@ try {
 #define DEBUG
 #const VERSION 1
 
+void main() {
 #ifdef DEBUG
     println("debug");
 #endif
+
+#if VERSION >= 1
+    println("version ok");
+#endif
+}
 ```
 
-支持 `.def` 文件和 `#import`。
+- 支持 `.def` 文件和 `#import "config.def"` 集中管理
+- 条件指令：`#ifdef` / `#ifndef` / `#if` / `#elif` / `#else` / `#endif`
+- 命令行：`-D NAME=value`、`--feature=name`；代码中用 `feature("name")`
+- 系统定义：`__XMCPP__`、`__VERSION__`、`__DEBUG__`、`__PLATFORM__`、`__ARCH__`
+- 编译期特殊值：`__LINE__`、`__FUNC__`、`__CLASS__`、`__FILE__`
 
 ## 其他特性
 
-- 枚举（可遍历、可获取名称）
-- 反射
-- 装饰器 `@name`
-- Go 风格字段 tag `` `json:"name"` ``
-- lambda
-- 函数引用
-- 运算符重载
-- `defer`
-- 语法糖：解构、多返回值、可选链、`out` 跳出块等
+- lambda、函数引用与成员函数引用、运算符重载
+- 语法糖：`:=`、解构、多返回值、可选链 `?.`、空值合并 `??`、`out`、块级 `break`、范围表达式、模板字符串、展开 `...`
+- 工具链：`xmcpp run`、`xmcpp build`、`xmcpp repl`；工程配置 `xmcpp.toml`
+- 构建产物：`xmcpp build` 为每个入口生成一个单一独立可执行文件（类似 Go 的 `go build`），内嵌运行时与用到的标准库，除操作系统基础系统库外不依赖额外运行时或动态库，可直接拷贝到同平台机器运行

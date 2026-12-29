@@ -1,20 +1,23 @@
 # xmcpp 需求文档（审核完善版）
 
-**版本**：v0.2  
+**版本**：v0.3  
 **日期**：2026-12-29  
-**定位**：一种现代、无头文件、无宏的 C++ 方言，直接生成 LLVM IR。
+**语言名**：xmcpp（项目/仓库名：xmlang）  
+**定位**：一种现代、无头文件、无通用宏的 C++ 方言，直接生成 LLVM IR。  
+**规范基准**：详细语言规则以 `language-spec.md`（v0.2）为准，本文档描述需求与验收口径。
 
 ---
 
 ## 1. 设计目标
 
 - 无头文件，仅使用 `import` / `export`
-- 无预处理器宏，条件编译通过编译选项控制
+- 无通用预处理器宏（不做文本替换）；仅保留编译开关（`#define`/`#const`/`#import`/`#if*`）与编译选项控制条件编译
 - 基础数据结构内建
-- 简化泛型（非完整 C++ 模板）
-- 语法糖尽量向 C++ 靠拢
+- 简化泛型（非完整 C++ 模板），支持约束
+- 语法糖尽量向 C++ / Go / Node.js 靠拢
 - 直接生成 LLVM IR
-- 全堆分配 + 引用计数
+- 构建产物为单一独立可执行文件（类似 Go 的 `go build`），内嵌运行时与用到的标准库，不依赖额外运行时或动态库
+- 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算）
 - 纤程并发（Go 调度理念 + Node.js Promise 风格）
 - 优先简单、可预测、易于实现
 
@@ -102,8 +105,8 @@ export { add, sub };
 | 类型 | 说明 |
 |------|------|
 | `bool` | 布尔 |
-| `i8` / `i16` / `i32` / `i64` / `i128` | 有符号整数（默认 `i32`） |
-| `u8` / `u16` / `u32` / `u64` / `u128` | 无符号整数 |
+| `i8` / `i16` / `i32` / `i64` / `i128` | 有符号整数（默认字面量类型 `i32`；`int` 是 `i32` 别名） |
+| `u8` / `u16` / `u32` / `u64` / `u128` | 无符号整数（`uint` 是 `u32` 别名；`u` 后缀表示 `u32`） |
 | `byte` | 8 位无符号字节 |
 | `char` | 32 位 Unicode 码点 |
 | `f64` | 64 位浮点数（仅此一种） |
@@ -113,25 +116,36 @@ export { add, sub };
 | `vector<T>` | 动态数组 |
 | `map<K, V>` | 哈希映射 |
 | `set<T>` | 哈希集合 |
-| `optional<T>` | 可选值 |
+| `optional<T>` | 可选值（值或空） |
 | `unknown` | 动态类型 |
-| `error` | 内建错误接口 |
+| `error` | 内建错误接口（`int code(); string message();`） |
 | `nil` | 空引用 |
-| **`enum`** | **新增：枚举类型** |
+| `enum` | 枚举类型（默认底层类型 `int`） |
+
+> 类型转换、字面量、运算符优先级、真值判断、相等/引用语义等细节见 `language-spec.md` §2、§4、§5、§13。
 
 ### 3.1 字符串
 
 - 不可变，Copy-on-Write
-- 支持模板字符串 `` `Hello ${name}` ``
-- **补充**：内建常用方法（`length`、`substring`、`contains`、`split`、`trim` 等）
+- 支持模板字符串 `` `Hello ${name}` ``（`${expr}` 求值并转换为字符串，可跨行）
+- 不提供数字到字符串的隐式 `+` 转换；使用模板字符串或 `string(x)`
+- 内建常用方法：
+  - `length()` / `byte_length()`
+  - `substring(start, length = -1)`
+  - `contains(sub)` / `starts_with(prefix)` / `ends_with(suffix)` / `index_of(sub)`
+  - `split(sep)` / `trim()` / `to_lower()` / `to_upper()` / `replace(old, new)`
+- 索引 `s[i]` 返回 `char`（只读），索引单位为 Unicode 码点；越界为运行时错误
 - 可安全跨纤程共享
 
 ### 3.2 数组与集合
 
-- 静态数组 `array<T, N>`
-- 动态数组 `vector<T>`
-- **补充**：`map` 和 `set` 的基本操作（插入、查找、删除、遍历）
-- 遍历统一使用 C++ 风格 `for (auto x : container)`
+- 静态数组 `array<T, N>`：编译期固定长度，无 `push`/`pop`
+- 动态数组 `vector<T>`：`push`、`pop`、`size`、`resize`、`clear`、`contains`、`map`、`filter`、`for_each`、`clone`
+- `map<K, V>`：`m[k]`（缺失为运行时错误）、`get(k) -> optional<V>`、`insert`、`contains`、`remove`、`size`、`clear`
+- `set<T>`：`insert`、`contains`、`remove`、`size`、`clear`
+- 遍历统一使用 C++ 风格 `for (auto x : container)`；`map` 遍历项包含 `.key` / `.value`（可按 `auto [k, v]` 解构）；`map`/`set` 遍历顺序未定义
+- 集合均为堆分配引用类型；`clone()` 复制容器结构
+- 详细 API 见 `language-spec.md` §4.5。
 
 ### 3.3 枚举（不可变 + 可遍历）
 
@@ -211,10 +225,13 @@ for (auto s : Status) {
 #### 规则
 
 - 枚举成员是编译期常量，不可赋值修改
-- 支持指定底层类型和显式值
-- 支持 `for (auto x : EnumName)` 遍历所有成员
-- 可通过 `int(enum_value)` 转换为底层整数
-- 可通过反射获取枚举信息
+- 默认底层类型为 `int`（`i32`），可通过 `enum Name : Type` 指定其他整数类型
+- 未显式赋值时从 0 自动递增；显式值在同一枚举内必须唯一（重复值编译错误）
+- 支持 `for (auto x : EnumName)` 按声明顺序遍历所有成员
+- 可通过 `int(enum_value)` 转换为底层整数（非 `int` 底层类型使用对应类型转换）
+- `c.name()` 获取成员名，`Color.name()` 获取类型名；可通过反射获取枚举信息
+- `switch` 支持枚举分支；重复的 `case` 为编译错误
+- 枚举可用作函数参数、返回值和重载区分类型；与普通类型一样按值传递
 
 ### 3.4 常量（不可修改）
 
@@ -289,86 +306,141 @@ println(cinfo.name());                 // "MAX_SIZE"
 
 | | `#const` | `const` |
 |--|----------|---------|
-| 用途 | 编译开关 | 语言级常量 |
-| 阶段 | 预处理 | 类型系统 |
-| 能否参与普通表达式 | 否 | 是 |
+| 用途 | 编译期开关常量 | 语言级常量 |
+| 阶段 | 预处理/编译期开关 | 类型系统 |
+| 作用域 | 编译期条件与定义 | 正常词法作用域 |
+| 能否参与普通表达式 | 否（仅用于条件编译/定义） | 是 |
+| 是否可重复定义 | 否（同名重复即编译错误） | 同一作用域内不可重复声明 |
 
-| | `#const` | `const` |
-|--|----------|---------|
-| 用途 | 编译开关 | 语言级常量 |
-| 作用域 | 预处理阶段 | 类型系统内 |
-| 可用于代码逻辑 | 仅条件编译 | 正常表达式 |
+`const` 变量必须在定义时初始化，尝试修改会产生编译错误；`#const` 规则见 §14.7。
+
+---
+
+### 3.5 optional<T> 与 unknown
+
+- `optional<T>`：持有类型 `T` 的值或为空；`optional<T>{value}`、`optional<T>{}` 或 `nil` 表示空
+- 方法：`has_value() -> bool`、`value() -> T`（空时运行时错误）、`value_or(default) -> T`
+- 条件中为真当且仅当有值；支持 `opt ?? default`；与 `nil` 可比较
+- `unknown`：可持有任意类型的引用类型；`x.is<T>() -> bool`、`x.as<T>() -> optional<T>`（类型不匹配时为空）
+- `T(x)` 从 `unknown` 转换要求动态类型匹配，否则运行时错误
+- 详见 `language-spec.md` §4.6、§4.7。
 
 ---
 
 ## 4. 内存模型
 
-- 所有用户数据在堆上（包括局部变量）
-- 引用计数管理引用类型（智能指针风格）
-- 线程本地分配（参考 tcmalloc）
-- 函数参数一律传值
-- **补充**：引用计数不自动处理循环引用（v0.2 明确为已知限制，后续可加弱引用或周期检测）
-- **补充**：对象销毁时调用析构逻辑（`defer` 或类的清理方法）
+- 所有用户数据在堆上（包括局部变量、临时值、引用类型参数与返回值）；调用栈只保存控制信息与引用句柄
+- 值类型：`bool`、定宽整数、`byte`、`char`、`f64`，具有值语义；实现可在证明安全时放入寄存器或内联
+- 引用类型：`string`、`decimal`、`array`、`vector`、`map`、`set`、`optional`、`unknown`、`struct`/`class` 对象、接口、函数引用、lambda、`Promise`；复制引用会递增引用计数，赋值/传参复制句柄（对象共享）
+- 引用计数管理引用类型（智能指针风格）；引用计数为 0 时释放对象
+- `string` 不可变 + Copy-on-Write；容器可变且按引用共享，提供 `clone()`
+- 线程本地分配（参考 tcmalloc）；跨线程共享对象时引用计数为原子操作
+- 函数参数一律传值（值类型复制值；引用类型复制引用句柄；指针复制指针值）
+- 引用计数不自动处理循环引用（v0.3 明确为已知限制，后续可加弱引用或周期检测）
+- 对象销毁：引用计数归零时，`class` 对象先执行析构函数 `~ClassName()`，再释放内存；`struct` 无析构函数
+- 不支持 C 风格指针运算（`p++`、`p + 1` 禁止）；支持 Go 风格显式指针（见 §5）
+- 详见 `language-spec.md` §13。
 
 ---
 
 ## 5. 指针（Go 风格）
 
-- 支持 `T*`、`&`、`*`、`->`
-- 可为 `nil`
+- 支持 `T*`、`&expr`、`*p`、`p->member`（等价于 `(*p).member`）
+- 指针可为 `nil`
 - 不支持指针运算
-- 与引用类型共存
+- 与引用类型共存；指针指向堆对象时参与引用计数
+- 多数场景优先使用引用/对象；需要显式可选或可变共享语义时使用指针
+- 详见 `language-spec.md` §13.1。
 
 ---
 
 ## 6. 类与结构体
 
 ### struct
-- 只有数据成员，无成员函数
-- 全部 public
+- 只有数据成员，无成员函数、无构造函数、无析构函数、无继承
+- 全部 public；使用聚合初始化 `Point{1.0, 2.0}` 或 `Point p = {1.0, 2.0}`
+- 支持泛型（`struct Box<T> { T value; }`）
+- 堆分配、引用计数、引用语义（复制变量复制句柄）
+- 需要方法、继承或接口实现时使用 `class`
 
 ### class
-- 数据成员 + 成员函数
-- `public` / `protected` / `private`
-- 所有成员函数默认虚函数
-- 默认 `private`
-- **补充**：支持构造函数
-- **补充**：支持析构逻辑（对象引用计数归零时调用）
+- 数据成员 + 成员函数；支持构造函数重载、析构函数 `~ClassName()`
+- 访问控制：`public` / `protected` / `private`，默认 `private`
+- 所有成员函数默认虚函数；`override` 可选但推荐；`final` 可阻止继承/重写
+- 构造：`T(args)` 与 `T{args}` 均可调用构造函数；字段可用默认初始化器 `int count = 0;`
+- 析构：`~ClassName() { ... }`，对象引用计数归零时调用
+- `this` 指向当前对象；支持 `static` 成员/方法与 `const` 成员函数
+- 支持单继承（`class Derived : Base`）；基类构造函数在初始化列表中调用（`Derived(...) : Base(args), field(...) {}`）；`super.method(...)` 调用基类实现
+- 不支持多继承类；v0.2 不支持抽象类/抽象方法，抽象契约使用接口表达
+- 详见 `language-spec.md` §8.2、§8.3、§8.4。
 
 ### 接口
-- `interface` 只声明方法
-- 类通过继承实现
-- 可实现多个接口
-- **补充**：接口变量持有具体对象的引用
+- `interface` 只声明方法（无数据成员、无构造函数），所有方法 public 且纯虚
+- `class` 通过继承实现一个或多个接口，并必须实现全部方法
+- 可实现多个接口（`class Circle : Drawable, Printable`）
+- 接口变量持有具体对象的引用及类型信息，用于动态派发
+- 内建 `error` 接口：`int code(); string message();`
+- 详见 `language-spec.md` §8.5、§10.1。
 
 ### 继承
-- **补充**：支持单继承（class 继承 class）
+- 支持单继承（class 继承 class）
 - 多继承仅限接口
+- 基类引用可指向派生类对象并动态派发；派生类构造前先构造基类
+- 详见 `language-spec.md` §8.4。
 
 ---
 
 ## 7. 函数与控制流
 
-- C++ 风格定义：`int add(int a, int b)`
-- 参数重载
-- 可变参数 `...args`（收集为 `vector`）
-- lambda
-- 函数引用与成员函数引用
-- 运算符重载
-- `defer`（LIFO，异常时也执行）
-- **补充**：`switch` 语句（支持枚举和整数）
-- **补充**：范围 `for` 与传统 `for`
+### 7.1 函数
+
+- C++ 风格定义：`int add(int a, int b)`；无 `fn` 关键字
+- 参数重载：按参数类型区分；仅返回类型不同不能区分重载；重载决议尽量遵循 C++ 规则
+- 可变参数 `...args`：必须位于参数表末尾，收集为 `vector`；所有实参同类型时为 `vector<T>`，否则为 `vector<unknown>`；调用处可用 `f(...v)` 展开
+- lambda：`[capture](params) -> ReturnType { body }`；捕获 `[]`、`[&]`、`[=]`、`[x, &y]`、`[this]`；返回类型可推断
+- 函数引用与成员函数引用：`&func`、`&Class::method`；成员函数引用用 `(obj.*ref)(args...)` 调用
+- 运算符重载：成员或自由函数，至少一个操作数为用户定义类型；内置类型运算符不可改变
+- 默认参数与命名参数 v0.2 不支持；支持函数前置声明
+- 详见 `language-spec.md` §5.7、§5.8、§5.9、§7。
+
+### 7.2 控制流
+
+- `if` / `else if` / `else`；条件必须为 `bool`，或引用类型/接口/`optional<T>`（非 `nil`/有值时为真）；数值类型不可隐式转 `bool`
+- `if (auto n = expr)` 条件声明：`expr` 为 `optional<T>` 时，`n` 在真分支中为解包后的 `T`；否则 `n` 为 `expr` 的类型
+- `while (cond) { ... }`、`do { ... } while (cond);`
+- 传统 `for (init; cond; step) { ... }` 与范围 `for (auto x : container) { ... }`
+- 范围 `for` 支持 `array`、`vector`、`map`（项含 `.key`/`.value`）、`set`、`string`、范围表达式（`a..b`、`a..=b`）和枚举（声明顺序）
+- `switch (expr) { case v: ...; default: ... }`：支持整数和枚举；`case` 值为编译期常量且唯一；不会隐式贯穿（无 fallthrough）；`break` 退出 `switch`
+- `continue` 仅可用于循环；`break` 跳出最近循环/`switch`/普通块；`out;` / `out label;` 跳出最近/指定标签的 `{}` 块
+- 多返回值：`[T1, T2, ...] f(...)` + `return [v1, v2, ...]`，用 `auto [r1, r2] = f(...)` 解构接收
+- 解构：`auto [a, b] = ...`（按位置/字段顺序）、`auto {name, age} = obj`（按字段名）
+- 详见 `language-spec.md` §6。
+
+### 7.3 defer 与资源清理
+
+- `defer expr;` 在当前**所在块**退出时执行（正常退出、`return`、`break`、`out` 或异常）
+- 同一作用域内多个 `defer` 按 LIFO 顺序执行；函数体内的 `defer` 在函数返回时执行
+- 返回表达式先求值，再执行 `defer`
+- 异常时 `defer` 仍执行；`out` 跳出块时块内 `defer` 仍执行
+- 详见 `language-spec.md` §6.9。
 
 ---
 
 ## 8. 泛型
 
-- 简化泛型 + 约束
-- 无 SFINAE
-- 约束语法示例：
-  ```xmcpp
-  T max<T>(T a, T b) where T: Comparable { ... }
-  ```
+- 简化泛型 + 约束；无 SFINAE、无模板元编程
+- 泛型函数/类语法：`T max<T>(T a, T b) where T: Comparable { ... }`、`class Box<T> { ... }`
+- 类型参数可显式指定（`max<i32>(1, 2)`）或从实参推断（`max("a", "b")`）
+- 内置约束（v0.2）：
+  - `Equatable`：`==`、`!=`
+  - `Comparable`：`Equatable` + `<`、`<=`、`>`、`>=`
+  - `Hashable`：`Equatable` + 可作为 `map`/`set` 键
+  - `Numeric`：`+ - * / %`、一元 `-`、比较
+- 约束子句：`where T: Constraint1 + Constraint2`；多类型参数：`where K: Hashable, V: Equatable`
+- 约束在实例化点检查，不满足为编译错误
+- 泛型方法可在泛型类上追加类型参数
+- 泛型反射：`reflect(Box<i32>).name()` 为 `"Box<i32>"`；`__FUNC__`/`__CLASS__` 带具体类型参数
+- 详见 `language-spec.md` §9。
 
 ### 8.1 实例化与导出（重要）
 
@@ -397,48 +469,70 @@ export T process<T>(T value) {
 
 ## 9. 并发模型
 
-- 只有纤程
-- 工作线程数 = CPU 核心数
-- 同时运行纤程数 ≤ 核心数
-- `async` / `await` / `Promise`
-- **补充**：纤程间通信建议优先使用 `Promise` 或共享引用类型
-- **补充**：v0.2 不强制提供 channel，可作为后续扩展
+- 只有纤程；工作线程数 = CPU 逻辑核心数；同时运行纤程数 ≤ 核心数
+- `async` 函数返回 `Promise<T>`；`async void` 返回 `Promise<void>`
+- `await` 只能出现在 `async` 函数、`async` lambda 和 `main` 中（`main` 作为纤程入口可直接 `await`）
+- `await promise` 挂起当前纤程直到 Promise 完成；只挂起纤程，不阻塞工作线程
+- Promise API：`Promise<T>.resolve(v)`、`Promise<T>.reject(e)`、`p.then(onFulfilled)`、`p.catch(onRejected)`、`Promise.all(vector<Promise<T>>)`；v0.2 不支持取消/超时
+- `await` 被拒绝的 Promise 时，在 `await` 处抛出异常，可用 `try`/`catch` 捕获
+- `yield;` 显式让出当前纤程；`await` 点、阻塞操作也会让出
+- 纤程间通信优先使用 `Promise` 或只读共享引用类型；v0.2 不提供 channel 和内置锁原语，禁止无同步的并发写共享对象
+- 线程池：启动时按 CPU 核心数创建等量工作线程，协作式调度就绪纤程
+- 详见 `language-spec.md` §14。
 
 ---
 
 ## 10. 错误处理
 
-- 内建 `error` 接口（`code()` + `message()`）
-- `try` / `catch` / `throw`
-- `catch (...)`
-- 异常时 `defer` 仍执行
-- **补充**：也允许函数返回 `error` 或 `optional` 表示失败（两种风格并存）
+- 内建 `error` 接口：`int code(); string message();`；任何实现这两个方法的类型都可作为 `error`
+- 标准错误类型 `Error(string message)`：`code()` 返回 0，实现 `error` 接口；文件等标准库错误使用各自的错误类型（如 `FileError`）
+- `throw expr` 抛出异常（任意引用类型）；`try` / `catch (T e)` / `catch (error e)` / `catch (...)` / `finally`
+- `catch` 按类型匹配，最派生类型优先；`catch (...)` 捕获所有且必须最后
+- `catch` 中可用 `throw;` 重新抛出当前异常
+- `finally` 无论正常返回、`return` 或异常都会执行，在匹配的 `catch` 之后、离开 try 语句之前执行
+- 异常时 `defer` 仍执行；未捕获异常终止当前纤程（在 `main` 中则终止程序）
+- `await` 被拒绝的 Promise 以异常形式在 `await` 处抛出
+- 也允许函数返回 `[T, error]` 或 `optional<T>` 表示失败（三种风格并存）
+- 详见 `language-spec.md` §10。
 
 ---
 
 ## 11. 反射
 
-- `reflect` 获取类型与成员信息
-- 读写字段、调用方法
-- 读取装饰器与 tag
-- 编译器生成反射数据
-- **补充**：反射访问 private 成员是允许的（用于序列化等）
+- `reflect(type_or_value)` 获取 `TypeInfo`；编译器生成反射数据，无需外部工具
+- 类型信息：`name()`、`kind()`、`is_struct()`/`is_class()`/`is_interface()`/`is_enum()`/`is_builtin()`、`field_count()`、`fields()`、`field(name)`、`methods()`、`method(name)`、`members()`（枚举）
+- 字段读写：`FieldInfo.name()`、`type()`、`get<T>()`、`set(value)`、`tag(key)`
+- 方法调用：`info.call(name, args...)`、`info.call<T>(name, args...)`
+- 元数据：`has_decorator(name)`、`get_decorator(name)`
+- 缺失字段/方法返回 `nil`；未知方法调用或类型不匹配的 `set` 为运行时错误
+- 支持用户定义类型（struct/class/interface/enum）、内建容器、常量、运行时对象
+- 反射访问 private 成员是允许的（用于序列化、调试等）；性能敏感路径避免大量反射
+- 详见 `language-spec.md` §11.1。
 
 ---
 
 ## 12. 装饰器与 Tag
 
-- 装饰器：`@name` / `@name(args)`
-- Go 风格字段 tag：`` `json:"name"` ``
-- 均可通过反射读取
+- 装饰器：`@name` / `@name(args)`，可叠加，附加在函数、类、结构体、接口、枚举、方法和字段上
+- 内置装饰器：`@deprecated`（使用告警）、`@inline`（内联提示）、`@serializable`（启用基于反射的序列化）、`@required`（反序列化时必填）、`@default(v)`（字段默认值）
+- 自定义装饰器：未内建的 `@name` / `@name(args)` 作为编译期元数据记录，可通过 `has_decorator` / `get_decorator` 查询
+- 装饰器参数必须为编译期常量；装饰器默认不改变核心语义，除非内置装饰器或工具解释
+- Go 风格字段 tag：`` `json:"name" xml:"user_name"` ``，键值对空格分隔；可通过 `FieldInfo.tag(key)` 读取，缺失返回 `nil`
+- 约定：`json:"-"` 表示 JSON 忽略该字段；`omitempty` 表示空值省略（由 `std.json` 实现）
+- tag 可用于 `struct` 和 `class` 字段；可与装饰器组合
+- 详见 `language-spec.md` §11.2、§11.3。
 
 ---
 
 ## 13. 类型转换
 
-- Go 风格：`T(value)`
-- 显式转换
-- 支持数值、字符串与数字、`unknown`
+- Go 风格：`T(value)`；显式转换，不相关类型之间不隐式转换
+- 数值转换遵循截断（向零）/常规舍入规则；整数字面量必须适配目标类型
+- 字符串与数字之间解析或格式化；非法解析为运行时错误
+- `int(enum_value)` 将 `int` 底层枚举转为底层整数
+- 从 `unknown` 转换要求动态类型匹配，否则运行时错误；也可用 `x.is<T>()` / `x.as<T>()`
+- 数值类型不可隐式转 `bool`；整数拓宽在无损时可隐式，窄化为显式转换
+- 详见 `language-spec.md` §4.10。
 
 ---
 
@@ -455,13 +549,14 @@ export T process<T>(T value) {
 ```
 
 - 可以在任意源文件中使用 `#define`
-- **允许重复定义**，后出现的定义覆盖前面的定义
-- 仅支持简单标识符或整数常量
-- 不支持带参数的宏，不支持文本替换
+- `#define NAME` 等价于 `#define NAME 1`；`#define NAME value` 支持整数或字符串字面量（以及 `true`/`false`）
+- 同一作用域内**允许重复定义**，后出现的 `#define` 覆盖前面的 `#define`
+- 不支持带参数的宏，不支持文本替换、字符串化、token 拼接
+- `#const` 定义不可覆盖的编译期常量（见 §14.7）
 
 ### 14.2 def 定义文件
 
-专门用于集中存放编译开关的文件，建议扩展名为 `.def`。
+专门用于集中存放编译开关的文件，扩展名为 `.def`。
 
 **config.def**
 ```
@@ -475,6 +570,7 @@ export T process<T>(T value) {
 ```xmcpp
 #import "config.def"
 
+void main() {
 #ifdef DEBUG
     println("debug");
 #endif
@@ -482,23 +578,27 @@ export T process<T>(T value) {
 #if VERSION >= 2
     println("version 2");
 #endif
+}
 ```
 
 ### 14.3 #import 规则
 
 - `#import "file.def"` 引入定义文件
-- 只处理文件中的 `#define`（以及其他条件编译指令）
-- 可以多次 `#import` 同一文件（效果以最后一次为准）
+- 只处理文件中的 `#define`、`#const`（以及其他条件编译指令/注释）
+- 可以多次 `#import` 同一文件（以最后一次处理结果为准）
 - 查找路径：当前目录、编译选项指定的搜索路径
 - `#import` 只用于 def 文件，不用于普通源码
+- def 文件支持 `//` 和 `/* */` 注释；可嵌套 `#import` 其他 def 文件
 
 ### 14.4 覆盖顺序
 
-定义生效顺序（后者覆盖前者）：
+定义优先级从高到低（高优先级不能被低优先级覆盖）：
 
-1. 编译命令行传入的 `-D` 选项
-2. `#import` 引入的 def 文件（按出现顺序）
-3. 源文件中后续的 `#define`
+1. 系统级定义（最高，不可修改）
+2. `#const`（唯一，不可覆盖）
+3. 编译命令行传入的 `-D` 选项
+4. `#import` 引入的 def 文件（按出现顺序，后者覆盖前者）
+5. 源文件中的 `#define`（最低；同文件内后者覆盖前者）
 
 ### 14.5 条件编译指令
 
@@ -507,7 +607,15 @@ export T process<T>(T value) {
 - `#ifdef` / `#ifndef`
 - `#if` / `#elif` / `#else` / `#endif`
 
-条件为假的代码在编译期丢弃。
+条件为假的代码在编译期丢弃。指令可嵌套；`#elif`/`#else`/`#endif` 必须与对应 `#if*` 匹配，否则编译错误。
+
+### 14.6 #if 表达式语法
+
+- 支持整数/字符串/布尔字面量、已定义名称、`defined(NAME)`
+- 运算符：`!`、`+ - * / %`、`== != < <= > >=`、`&& ||`、括号
+- `#ifdef NAME` 等价于 `#if defined(NAME)`；`#ifndef NAME` 等价于 `#if !defined(NAME)`
+- 条件按当前生效定义（遵循 §14.11 优先级）求值
+- 示例：`#if VERSION >= 2 && defined(ENABLE_LOG)`、`#if __PLATFORM__ == "linux"`
 
 ### 14.7 #const（唯一且不可覆盖）
 
@@ -545,6 +653,7 @@ export T process<T>(T value) {
 - 可在条件编译中使用：
 
 ```xmcpp
+void main() {
 #ifdef __DEBUG__
     println("debug build");
 #endif
@@ -552,7 +661,15 @@ export T process<T>(T value) {
 #if __VERSION__ >= 100
     // ...
 #endif
+}
 ```
+
+### 14.9 feature 开关与命令行 -D
+
+- `xmcpp build --feature=debug --feature=logging` 启用特性开关
+- 代码中 `feature("debug")` 为编译期内建函数，返回 `bool`：对应 feature 启用时为 `true`，否则为 `false`
+- `-D NAME` 或 `-D NAME=value` 从命令行定义编译开关；优先级见 §14.11
+- feature 开关与 `-D` 定义相互独立，可同时使用
 
 ### 14.10 编译期特殊值
 
@@ -594,6 +711,7 @@ void main() {
 
 ```xmcpp
 class Box<T> {
+public:
     void show() {
         println(__CLASS__);  // Box<i32> 实例中为 "Box<i32>"
         println(__FUNC__);   // "show"
@@ -624,20 +742,24 @@ void main() {
 2. **`#const`**（唯一，不可覆盖）
 3. **命令行 `-D`**
 4. **`#import` 的 def 文件**
-5. **源文件中的 `#define`**（最低，可被后面的定义覆盖）
+5. **源文件中的 `#define`**（最低；同文件内后者覆盖前者，但不能覆盖更高优先级定义）
 
 ---
 
-## 15. 标准库轮廓（新增）
+## 15. 标准库轮廓
 
-建议内建或标准库提供：
+建议内建或标准库提供（均通过 `std.<name>` 导入）：
 
-- `std.io`：打印、基本输入输出
-- `std.fs`：文件操作
-- `std.math`：常用数学函数
-- `std.string`：字符串工具（若未全部内建）
-- `std.collections`：额外集合算法
-- `std.json`：基于反射的 JSON 序列化（可选）
+- `std.io`：`println`、`print`、`eprintln`、基本输入输出
+- `std.fs`：文件操作；`File`、`open(path, mode="r")`、`readFile(path)`、`writeFile(path, data)`；`File` 方法 `read_all()`、`read_line()`、`write(s)`、`close()`；失败抛出实现 `error` 的 `FileError`
+- `std.math`：常用数学函数（`abs`、`min`、`max`、`sqrt`、`pow`、`sin`、`cos`、`tan`、`floor`、`ceil`、`round`，常量 `PI`）
+- `std.string`：字符串工具（未内建部分）
+- `std.collections`：额外集合算法（`sort`、`reverse`、`find` 等）
+- `std.json`：基于反射与字段 tag 的 JSON 序列化/反序列化（`to_json`、`from_json<T>`）
+- `std.http`：HTTP 客户端（如 `http.get(url) -> Promise<Response>`；v0.2 可选/规划）
+- `std.env`：`args() -> vector<string>`、`exit(code)`
+
+标准错误：`Error(string message)` 实现内建 `error` 接口（`code()` 返回 0）。`println` 支持任意可打印值；用户类型可定义 `to_string()` 供打印/模板字符串使用。
 
 ---
 
@@ -655,19 +777,16 @@ project/
 ```
 
 - `src/`：存放项目源码（`.xmcpp` 文件）
-- `lib/`：存放第三方库或本地依赖包
-- `dist/`：编译生成的可执行文件、中间文件等
+- `lib/`：存放第三方库或本地依赖包；可通过 `import` 引用，编译时自动加入模块搜索路径；第三方包遵循相同模块规则
+- `dist/`：编译生成的独立可执行文件（以及按需保留的中间文件）
 - 其他目录可按需扩展
 
 ### 16.2 程序入口
 
 - 程序从 `main` 函数开始执行
-- `main` 签名建议为：
-  ```xmcpp
-  void main() { ... }
-  // 或
-  int main() { ... }
-  ```
+- 允许的 `main` 签名：`void main()`、`int main()`，以及 `async void main()` / `async int main()`（`main` 作为纤程入口可直接使用 `await`）
+- `int main()` 的返回值作为进程退出码（0 表示成功，非 0 表示失败）
+- 命令行参数通过 `std.env.args()` 获取
 
 ### 16.3 多个 main 的处理
 
@@ -741,11 +860,15 @@ entry = "src/tool.xmcpp"
 output = "dist/tool"
 ```
 
+> 配置中 `[project].entry` 指定默认单入口；需要多入口时使用 `[[targets]]` 列表。两者同时存在时，`[[targets]]` 优先；若命令行指定了入口文件，则覆盖配置。
+
 #### 规则
 
 - 每个入口文件必须包含一个 `main`
 - 一次编译可包含多个入口，互不影响
 - 每个入口生成一个独立的可执行文件
+- 每个可执行文件都是**单一独立文件**（类似 Go 的 `go build` 产物）：运行时、用到的标准库与反射元数据在链接阶段静态并入可执行文件，不依赖额外的运行时、虚拟机、解释器或动态库（如 `.so`/`.dll`/`.dylib`，操作系统基础系统库除外）
+- 生成的单个可执行文件可直接拷贝到同平台（同操作系统与 CPU 架构）的其他机器运行，无需安装 xmcpp 或额外运行环境
 - 未在本次编译中指定的 `main` 不参与链接
 - 共享代码（被多个入口 import 的模块）只编译一次，分别链接进各个可执行文件
 - 输出文件名默认取入口文件名（去掉扩展名），也可手动指定
@@ -762,29 +885,31 @@ xmcpp build src/client.xmcpp src/server.xmcpp
 # dist/server
 ```
 
-- 存放第三方包或本地共享库
-- 可通过 `import` 引用 `lib/` 下的模块
-- 编译时自动把 `lib/` 加入模块搜索路径
-- 第三方包建议也遵循相同的模块规则
-
 ---
 
 ## 17. 编译与工具
 
-- 源文件扩展名建议：`.xmcpp`
-- 编译流程：`.xmcpp` → LLVM IR → 目标代码
-- 支持基本编译选项（优化级别、搜索路径、feature 开关）
-- **补充**：提供简单的包描述文件（可选，后续版本）
+- 源文件扩展名：`.xmcpp`；def 文件扩展名：`.def`
+- 编译流程：`.xmcpp` → LLVM IR（`.ll`）→ 目标代码 → 链接（静态并入 xmcpp 运行时与所用标准库）→ 单一独立可执行文件
+- 编译产物类似 Go 的构建结果：每个入口生成一个可单独分发的可执行文件，内嵌运行时（引用计数、分配器、异常、纤程调度、Promise 等）与反射元数据；除操作系统基础系统库外不依赖任何外部运行时或动态库
+- 基本编译选项：优化级别、模块搜索路径、feature 开关（`--feature`）、`-D` 编译开关、`-o` 输出路径、`--emit-llvm`
+- `xmcpp run <file.xmcpp>` 直接运行（内部可生成临时独立可执行文件或使用 JIT，执行后清理）；`xmcpp repl` 交互模式（详见 §22）
+- 诊断信息包含文件、行号、列号与错误/警告级别；`--warnings-as-errors` 可将警告升级为错误
+- 提供可选的包描述文件 `xmcpp.toml`（见 §16）
+- 工具链应提供确定的退出码：0 成功，非 0 失败（具体错误分类可由实现定义）
 
 ---
 
 ## 18. 已知限制与后续扩展
 
-- 引用计数不自动回收循环引用
-- 无指针运算
-- 泛型能力弱于 C++ 模板
+- 引用计数不自动回收循环引用（后续可加弱引用/周期检测）
+- 无指针运算（仅 Go 风格指针）
+- 泛型能力弱于 C++ 模板（无 SFINAE/模板元编程）
 - 无传统头文件兼容模式（可作为未来选项）
-- 并发原语目前以 Promise 为主
+- 并发原语目前以 `Promise`/`async`/`await` 为主；无 channel、无内置锁原语、无取消/超时
+- 无抽象类/抽象方法（使用接口表达抽象契约）；无多重类继承
+- 默认参数、命名参数、泛型类型别名 v0.2 不支持
+- 无包管理器（后续版本提供）
 
 ---
 
@@ -830,9 +955,12 @@ if (err != nil) { ... }
 ### 19.4 可选链与空值合并（参考 Node.js）
 
 ```xmcpp
-auto len = user?.name?.length();     // 任一为 nil 则结果为 nil
-auto port = config.port ?? 8080;      // 为 nil 时使用默认值
+auto len = user?.name?.length();     // optional<int>：任一环为 nil 则为空
+auto port = config.port ?? 8080;      // 为 nil/空时使用默认值
+auto name = user?.name ?? "anonymous";
 ```
+
+- `?.` 最终返回引用类型时为可空引用；返回值类型（如 `int`）时为 `optional<T>`
 
 ### 19.5 扩展运算符（参考 Node.js）
 
@@ -880,6 +1008,22 @@ Point p{1.0, 2.0};
 map<string, int> m{{"a", 1}, {"b", 2}};
 ```
 
+### 19.10 条件声明（if 内联声明）
+
+```xmcpp
+unknown x = get_something();
+if (auto n = x.as<int>()) {
+    println(n);             // n 是解包后的 int，仅在条件为真时可用
+}
+```
+
+- `if (auto n = expr)` 声明 `n`，作用域限于该 `if`/`else` 语句
+- 当 `expr` 为 `optional<T>` 时，`n` 在真分支中为解包后的 `T`（条件为真表示 optional 有值）
+- 当 `expr` 为其他可判断真值的类型（`bool`、引用/指针/接口等）时，`n` 的类型就是 `expr` 的类型
+- 等价于先声明再判断非空/非 nil；常用作安全类型转换与空值检查
+
+---
+
 ### 19.11 块级 break
 
 `{ break; }` 用于提前跳出**当前语句块**（不仅限于循环）。
@@ -918,13 +1062,6 @@ for (auto i : 0..10) {
 - 就近原则：跳出最内层可 break 的结构
 - 可用于减少嵌套、提前结束一段逻辑
 - 不影响外层循环（除非 break 直接写在循环体内）
-
-```xmcpp
-unknown x = get_something();
-if (auto n = x.as<int>()) {
-    println(n);
-}
-```
 
 ---
 
@@ -975,8 +1112,9 @@ outer: {
 - `out label;` 跳出指定标签的语句块
 - 跳出后从该块之后继续执行
 - 与 `break` 的区别：
-  - `break`：用于循环和 switch
-  - `out`：用于普通语句块
+  - `break`：跳出最近循环 / `switch` / 普通 `{}` 块，不能带标签
+  - `out`：专用于语句块，默认跳出最近 `{}` 块，并支持 `out label;` 带标签跳出
+- 在循环体块中使用 `out;` 只退出当前迭代的循环体块（相当于结束本次迭代，不是退出整个循环）
 - 语句块内的 `defer` 在 `out` 时仍会执行
 - 可用于减少深层嵌套、中途放弃一段逻辑
 
@@ -994,7 +1132,64 @@ void example() {
 }
 ```
 
+### 19.13 `nameof` 标识符名
+
+```xmcpp
+const int MAX_SIZE = 100;
+string name = nameof(MAX_SIZE);      // "MAX_SIZE"
+```
+
+- `nameof(identifier)` 在编译期返回标识符名称字符串，不计算参数值
+- 支持常量、变量、函数、类型和字段；也可用 `reflect(x).name()` 获取元数据
+- 详见 `language-spec.md` §5.11
+
 以上语法糖均为可选增强，不改变核心语义，实现时可分阶段支持。
+
+## 20. 相关文件
+
+- 语言规范：`docs/language-spec.md`
+- 需求文档：`docs/requirements.md`
+- 语法糖说明：`docs/syntactic-sugar.md`
+- 语言概览：`docs/language-overview.md`
+- 架构设计：`docs/architecture.md`
+- 实现计划：`docs/implementation-plan.md`
+- 工程结构：`docs/project-structure.md`
+- 项目说明：`README.md`
+
+---
+
+## 21. 编译器实现路线
+
+### 21.1 第一版（Go 实现）
+
+- 第一版编译器使用 **Go 语言**实现
+- 目标：能正确编译 xmcpp 核心语法，生成 LLVM IR
+- 包含：词法分析、语法分析、类型检查、LLVM IR 生成
+- 支持本需求文档中定义的主要特性
+- 输出可执行文件（通过 LLVM 工具链）
+
+### 21.2 后续版本（自举）
+
+- 当 xmcpp 语言足够成熟后，用 **xmcpp 自身重写编译器**
+- 实现自举（self-hosting）
+- 自举后的编译器应能编译自身源码
+- Go 版本可作为引导编译器保留一段时间
+
+### 21.3 阶段建议
+
+| 阶段 | 实现语言 | 目标 |
+|------|----------|------|
+| v0.1 | Go | 核心语法 + LLVM IR 生成 |
+| v0.2 | Go | 完善标准库、泛型、并发运行时、编译开关、枚举/switch、反射/装饰器/tag、语法糖 |
+| v0.3+ | xmcpp | 用 xmcpp 重写编译器，完成自举 |
+
+### 21.4 说明
+
+- 第一版选择 Go 是为了快速实现和验证语言设计
+- 自举是长期目标，不要求第一版就完成
+- 自举过程中可逐步迁移，不必一次重写全部
+
+---
 
 ## 22. 直接执行与交互模式（参考 Node.js）
 
@@ -1012,7 +1207,7 @@ xmcpp run src/app.xmcpp
 
 #### 行为
 
-- 内部可先编译到内存或临时文件再执行
+- 内部可先编译到内存或临时独立可执行文件再执行（临时文件执行后清理）
 - 对用户表现为“直接运行”
 - 支持传入参数：
   ```bash
@@ -1068,56 +1263,13 @@ hi
 | 模式 | 命令示例 | 说明 |
 |------|----------|------|
 | 直接执行 | `xmcpp src/app.xmcpp` | 类似 node，即时运行 |
-| 编译 | `xmcpp build src/app.xmcpp` | 生成可执行文件到 dist/ |
+| 编译 | `xmcpp build src/app.xmcpp` | 生成单一独立可执行文件到 dist/（类似 Go） |
 | 交互 | `xmcpp` 或 `xmcpp repl` | REPL 环境 |
 
 三种模式共存，按需使用。
 
 ---
 
-## 21. 编译器实现路线
-
-### 21.1 第一版（Go 实现）
-
-- 第一版编译器使用 **Go 语言**实现
-- 目标：能正确编译 xmcpp 核心语法，生成 LLVM IR
-- 包含：词法分析、语法分析、类型检查、LLVM IR 生成
-- 支持本需求文档中定义的主要特性
-- 输出可执行文件（通过 LLVM 工具链）
-
-### 21.2 后续版本（自举）
-
-- 当 xmcpp 语言足够成熟后，用 **xmcpp 自身重写编译器**
-- 实现自举（self-hosting）
-- 自举后的编译器应能编译自身源码
-- Go 版本可作为引导编译器保留一段时间
-
-### 21.3 阶段建议
-
-| 阶段 | 实现语言 | 目标 |
-|------|----------|------|
-| v0.1 | Go | 核心语法 + LLVM IR 生成 |
-| v0.2 | Go | 完善标准库、泛型、并发运行时 |
-| v0.3+ | xmcpp | 用 xmcpp 重写编译器，完成自举 |
-
-### 21.4 说明
-
-- 第一版选择 Go 是为了快速实现和验证语言设计
-- 自举是长期目标，不要求第一版就完成
-- 自举过程中可逐步迁移，不必一次重写全部
-
----
-
-## 20. 相关文件
-
-- 详细规范草案：`xmcpp-spec-v0.1.md`
-- 本需求文档：`xmcpp-requirements-v0.2.md`
-
-- 详细规范草案：`xmcpp-spec-v0.1.md`
-- 本需求文档：`xmcpp-requirements-v0.2.md`
-
----
-
 **审核说明**：  
-本版本在原有需求基础上补充了枚举、构造/析构、switch、标准库轮廓、模块查找、循环引用限制说明等，使需求更完整、可实现。  
+本版本在原有需求基础上补充了枚举、构造/析构、switch、标准库轮廓、模块查找、循环引用限制说明等，并统一了与 `language-spec.md` 一致的宏/指针/struct/class/接口/继承、并发、错误处理、反射、编译开关与语法糖口径，修正了章节编号与重复内容。  
 原有核心设计（无头文件、全堆、引用计数、纤程、Promise、反射、装饰器、tag 等）均保留。

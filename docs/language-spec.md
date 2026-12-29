@@ -1,21 +1,122 @@
-# xmcpp Language Specification (Draft v0.1)
+# xmcpp Language Specification (Draft v0.2)
 
-**xmcpp** is a modern, header-free, macro-free dialect of C++ designed for fast compilation and clean code. It generates LLVM IR as its primary output.
+**xmcpp**（仓库名 **xmlang**）是一门现代、无头文件、无通用宏的 C++ 方言，直接生成 LLVM IR。本规范是语言的规范性说明；需求与实现计划见 `requirements.md`、`architecture.md`、`implementation-plan.md`。
 
 ## 1. Design Goals
 
 - No header files. Explicit `import` / `export` only.
-- No preprocessor macros. Conditional compilation via compiler flags / build configuration.
-- Built-in fundamental data structures: `string`, `array`, `vector`, `map`, `set`, `decimal`, etc.
-- Simplified generics (instead of full C++ templates).
-- Familiar C++ syntax for most constructs (syntactic sugar should stay close to C++).
-- Direct LLVM IR generation. No traditional object files or link-time header issues.
+- No general-purpose preprocessor macros or text substitution. Conditional compilation is done with compile-time switches (`#define`, `#const`, `#import`, `#if*`) and compiler flags.
+- Built-in fundamental data structures: `string`, `array`, `vector`, `map`, `set`, `decimal`, `optional`, `unknown`, etc.
+- Simplified generics with constraints (instead of full C++ templates).
+- Familiar C++ syntax for most constructs; syntactic sugar stays close to C++, Go, and Node.js.
+- Direct LLVM IR generation.
+- Build output is a single standalone executable (like Go's `go build`), with the xmcpp runtime and used standard library statically linked in; no separate runtime or dynamic library is required apart from basic OS system libraries.
+- All user-visible data is heap-allocated and reference-counted; Go-style explicit pointers are supported without pointer arithmetic.
+- Fibers + `Promise` / `async` / `await` concurrency.
+- Source extension: `.xmcpp`. Each source file is a module.
 
-## 2. Modules
+## 2. Lexical Structure
 
-### 2.1 Module Declaration
+### 2.1 Source Files and Encoding
 
-Every source file is a module.
+- Source files are UTF-8 encoded with extension `.xmcpp`.
+- Every source file is a module. A file may begin with `module <name>;`; if omitted, the module name is the file stem. If present, the `module` declaration must be the first declaration in the file.
+- Statements are separated by semicolons; blocks `{ ... }` do not require a trailing semicolon.
+
+### 2.2 Comments
+
+```xmcpp
+// line comment
+/* block comment (non-nested) */
+```
+
+### 2.3 Identifiers and Keywords
+
+- Identifiers match `[A-Za-z_][A-Za-z0-9_]*`.
+- Reserved keywords include:
+
+```text
+module import as from export
+struct class interface enum type
+const auto void bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 byte char f64 decimal string int uint
+array vector map set optional unknown error nil true false
+if else while do for switch case default break continue out return
+defer try catch finally throw
+this super static public protected private override virtual final
+operator where async await Promise yield
+reflect nameof
+```
+
+`int` is an alias for `i32`; `uint` is an alias for `u32`.
+
+### 2.4 Literals
+
+**Integer literals**: decimal, hex `0x...`, binary `0b...`, octal `0o...`; underscores may separate digits (`1_000_000`). Optional suffixes select the type:
+
+| Suffix | Type | Example |
+|--------|------|---------|
+| none | `i32` | `42` |
+| `i8` `i16` `i32` `i64` `i128` | signed integers | `42i8`, `42i64` |
+| `u` `u8` `u16` `u32` `u64` `u128` | unsigned integers (`u` = `u32`) | `42u`, `42u8` |
+
+A literal must fit its target type; otherwise it is a compile-time error.
+
+**Floating literals**: `3.14`, `1e10`, `1.5e-3` (type `f64`).
+
+**Boolean literals**: `true`, `false`.
+
+**Character literals**: `'A'`, `'中'`, `'\u{1F600}'` (32-bit Unicode code point). Escape sequences: `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\0`, `\xNN`, `\u{...}`.
+
+**String literals**: `"hello"` (UTF-8, immutable `string`). Same escape sequences as character literals.
+
+**Template strings**: enclosed in backticks `` ` ``; may span multiple lines and contain `${expr}` interpolation:
+
+```xmcpp
+string name = "xmcpp";
+int version = 1;
+string msg = `Hello ${name}, version ${version}`;
+string multi = `line1
+line2`;
+```
+
+- `${expr}` is evaluated and converted to `string` using the same rules as `string(expr)` (or `.to_string()` for user types that define it).
+- Use `` \` `` for a literal backtick and `\${` for literal `${`.
+- The result is an ordinary immutable `string`.
+
+### 2.5 Operators and Precedence
+
+From highest to lowest precedence:
+
+| Level | Operators | Associativity |
+|-------|-----------|---------------|
+| 1 | call `()`, index `[]`, member `.`, optional `?.`, member-ref `.*`, postfix `++` `--` | left |
+| 2 | unary `!` `-` `+` `*` `&`, prefix `++` `--` | right |
+| 3 | `*` `/` `%` | left |
+| 4 | `+` `-` | left |
+| 5 | range `..` `..=` | left |
+| 6 | `<` `<=` `>` `>=` | left |
+| 7 | `==` `!=` | left |
+| 8 | bitwise `&` | left |
+| 9 | bitwise `^` | left |
+| 10 | bitwise `|` | left |
+| 11 | logical `&&` (short-circuit) | left |
+| 12 | logical `||` (short-circuit) | left |
+| 13 | null coalescing `??` | right |
+| 14 | conditional `?:` | right |
+| 15 | assignment `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=`, short declaration `:=` | right |
+
+### 2.6 Type Aliases
+
+```xmcpp
+type UserId = i64;
+export type Name = string;
+```
+
+A type alias introduces another name for an existing type; it does not create a distinct type. Generic aliases are not supported in v0.2.
+
+## 3. Modules and Imports
+
+### 3.1 Module Declaration
 
 ```xmcpp
 module math;
@@ -25,54 +126,81 @@ export int add(int a, int b) {
 }
 ```
 
-### 2.2 Import
+### 3.2 Imports
 
 ```xmcpp
 import math;
+import math as m;
 import std.io;
-
-void main() {
-    println(math.add(1, 2));
-}
+import std.io as io;
+import "./utils";
+import "path/to/module";
+import { add, sub } from math;
+import { add as addNum } from math;
 ```
 
 - No `#include`.
-- Imports are resolved by the compiler based on module names.
-- Circular imports are forbidden.
+- Imports may use module names or paths (`./`, `../`, `lib/`, `std.*`).
+- `as` creates a local alias; a module may be imported multiple times under different aliases.
+- Selective imports bring only the listed symbols into scope and support per-symbol aliases.
+- Import declarations are processed before the module body; order among imports does not affect name resolution.
+- Circular imports are a compile-time error.
 
-### 2.3 Export Rules
+### 3.3 Exports
+
+```xmcpp
+export int add(int a, int b) { ... }
+export class User { ... }
+export enum Color { Red, Green, Blue }
+export const int MAX_SIZE = 100;
+export { add, sub };
+```
 
 - Only `export`ed items are visible outside the module.
-- Types, functions, and constants can be exported.
-- Implementation details stay private by default.
+- Types, functions, constants, enums, and interfaces can be exported.
+- Exporting a type exports its public surface; private members remain private.
+- Non-exported items are module-private.
 
-## 3. Built-in Types
+### 3.4 Resolution Rules
 
-The following types are language built-ins (not library types):
+1. Relative paths (`./`, `../`) resolve relative to the importing file.
+2. Module names are searched in configured search paths; `lib/` is added automatically for projects.
+3. `std.<name>` resolves to the standard library.
+4. Compiler flags may add search paths.
+5. Importing a module multiple times is allowed; circular imports are forbidden.
 
-| Type          | Description                          | Example                          |
-|---------------|--------------------------------------|----------------------------------|
-| `bool`        | Boolean                              | `true`, `false`                  |
-| `i8` `i16` `i32` `i64` `i128` | Signed integers            | `42`, `42i8`, `42i16`, `42i64`, `42i128` |
-| `u8` `u16` `u32` `u64` `u128` | Unsigned integers          | `42u`, `42u8`, `42u16`, `42u64`          |
-| `byte`        | 8-bit unsigned byte                  | `byte(255)`                      |
-| `char`        | 32-bit Unicode code point            | `'A'`, `'中'`, `'\u{1F600}'`     |
-| `f64`         | 64-bit floating point                | `3.14`                           |
-| `decimal`     | High-precision decimal number        | `decimal("0.1") + decimal("0.2")` |
-| `string`      | UTF-8 string                         | `"hello"`                        |
-| `array<T, N>` | Fixed-size static array              | `array<int, 4>{1,2,3,4}`         |
-| `vector<T>`   | Dynamic array                        | `vector<int>{1, 2, 3}`           |
-| `map<K, V>`   | Hash map                             | `map<string, int>{}`             |
-| `set<T>`      | Hash set                             | `set<int>{1, 2, 3}`              |
-| `optional<T>` | Optional value                       | `optional<int>{42}`              |
+## 4. Types and Values
 
-### 3.1 Primitive Integer and Character Types
+### 4.1 Built-in Types
 
-- **`i32` / `u32`**：默认整数类型（32 位）。
-- **`i64` / `u64`**：64 位整数。
-- **`i128` / `u128`**：128 位整数，用于需要更大范围的场景。
-- **`byte`**：8 位无符号字节，主要用于二进制数据处理、文件 I/O、网络协议等。
-- **`char`**：32 位 Unicode 码点，可以表示任意 UTF-8 字符（包括 emoji 和所有 Unicode 平面）。
+| Type | Description | Example |
+|------|-------------|---------|
+| `bool` | Boolean | `true`, `false` |
+| `i8` `i16` `i32` `i64` `i128` | Signed integers (`i32` default; `int` alias for `i32`) | `42`, `42i8`, `42i64` |
+| `u8` `u16` `u32` `u64` `u128` | Unsigned integers (`u32`; `uint` alias for `u32`) | `42u`, `42u8` |
+| `byte` | 8-bit unsigned byte | `byte(0xFF)` |
+| `char` | 32-bit Unicode code point | `'A'`, `'中'`, `'\u{1F600}'` |
+| `f64` | 64-bit IEEE-754 floating point (the only float type) | `3.14` |
+| `decimal` | Arbitrary-precision decimal | `decimal("0.1")` |
+| `string` | Immutable UTF-8 string with copy-on-write | `"hello"` |
+| `array<T, N>` | Fixed-size static array | `array<int, 4>{1, 2, 3, 4}` |
+| `vector<T>` | Dynamic array | `vector<int>{1, 2, 3}` |
+| `map<K, V>` | Hash map | `map<string, int>{}` |
+| `set<T>` | Hash set | `set<int>{1, 2, 3}` |
+| `optional<T>` | Optional value (value or empty) | `optional<int>{42}` |
+| `unknown` | Dynamic type holding any value | `unknown x = 42;` |
+| `error` | Built-in error interface | see §10 |
+| `nil` | Empty reference value | `string s = nil;` |
+| `enum` | User-defined enumeration | see §4.10 |
+
+### 4.2 Primitive Integer and Character Types
+
+- `int` / `uint` are aliases for `i32` / `u32`.
+- Default integer literal type is `i32`.
+- Fixed-width integer arithmetic wraps modulo 2^N (two's complement) unless an operation explicitly checks overflow. Division/modulo by zero is a runtime error.
+- `byte` is an 8-bit unsigned byte used for binary data, file I/O, and network protocols.
+- `char` is a 32-bit Unicode code point; it can hold any Unicode scalar value.
+- No implicit narrowing conversions. Widening between integer types may be implicit when lossless; otherwise use explicit `T(value)`.
 
 ```xmcpp
 auto a: i32 = 42;
@@ -80,220 +208,608 @@ auto b: i128 = 123456789012345678901234567890i128;
 auto c: byte = byte(0xFF);
 auto ch: char = '中';
 auto emoji: char = '\u{1F600}';
+int n = 7;              // int == i32
+uint u = 7u;            // uint == u32
 ```
 
-### 3.2 String (Immutable + Copy-on-Write)
+### 4.3 bool, f64, and decimal
 
-`string` is **immutable**. Any modification creates a new string (Copy-on-Write).
-
-```xmcpp
-string s = "hello";
-string t = s;               // t and s share the same data (refcount)
-
-s += " world";              // s now points to a new string
-                            // t still points to the original "hello"
-
-println(s);                 // "hello world"
-println(t);                 // "hello"
-```
-
-#### Rules
-
-- The content of a `string` cannot be changed in place.
-- Operations like `+=`, `append`, `replace` etc. produce a **new string**.
-- Assignment copies the reference (cheap).
-- When a string is modified and its reference count is 1, the implementation may optimize, but the observable behavior is always “new string”.
-- This makes strings safe to share across fibers without locks.
-- Indexing (`s[i]`) returns a `char` (read-only).
-
-#### Template Strings (JavaScript style)
-
-xmcpp supports backtick template strings with `${}` interpolation.
-
-```xmcpp
-string name = "xmcpp";
-int version = 1;
-
-string msg = `Hello ${name}, version ${version}`;
-// "Hello xmcpp, version 1"
-
-string multi = `line1
-line2
-line3`;
-
-auto result = `sum = ${1 + 2 + 3}`;
-```
-
-#### Template Rules
-
-- Enclosed in backticks `` ` ``.
-- `${expr}` is evaluated and converted to string.
-- Can span multiple lines.
-- The result is a normal immutable `string`.
-- Can be mixed with ordinary string operations.
-
-#### Example
-
-```xmcpp
-string a = "abc";
-string b = a;
-a = a + "def";
-
-// a == "abcdef"
-// b == "abc"   (unchanged)
-```
-
-```xmcpp
-string s = "hello";
-s += " world";
-println(s.length());
-```
-
-### 3.3 High-Precision Decimal (`decimal`)
-
-`decimal` is a built-in arbitrary-precision decimal type that avoids binary floating-point representation errors.
+- `bool`: `!`, `&&`, `||`, `==`, `!=`. Numeric values do not implicitly convert to `bool`.
+- `f64`: IEEE-754 double; supports `+ - * / %`, comparisons, NaN/Infinity per IEEE-754; no `f32`.
+- `decimal`: arbitrary-precision decimal; avoids binary floating-point representation errors. Default precision is implementation-defined (at least 34 significant decimal digits) and may be configured via compiler/runtime options. Arithmetic is exact within the configured precision (rounding: round-half-even). Construct from string or integer: `decimal("0.1")`, `decimal(1)`. Supports `+ - * / %`, comparisons, `string(d)`.
 
 ```xmcpp
 decimal a = decimal("0.1");
 decimal b = decimal("0.2");
-decimal c = a + b;          // exactly 0.3
-
-println(c);                 // 0.3
-println(c == decimal("0.3")); // true
+decimal c = a + b;                  // exactly 0.3
+println(c);                         // 0.3
+println(c == decimal("0.3"));       // true
 ```
 
-- Internally represented as a decimal (not binary) value.
-- Supports arbitrary precision (configurable or dynamic).
-- Suitable for financial, scientific, and exact decimal calculations.
-- Can be constructed from string literals or integers.
-- Arithmetic operations are exact within the specified precision.
+### 4.4 string
 
-### 3.4 Arrays
+`string` is **immutable** with copy-on-write. Any modification creates a new string; assigning a string copies the reference cheaply.
 
-xmcpp has two kinds of arrays:
+- `s[i]` returns the `char` at Unicode code point index `i` (read-only); out-of-range access is a runtime error.
+- `s.length()` returns the number of Unicode code points; `s.byte_length()` returns the UTF-8 byte length.
+- `+` and `+=` operate on `string` only; `string + string` produces a new string. Implicit conversion from numbers to string is not allowed; use template strings or `string(x)`.
+- Comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) compares UTF-8/code-point lexicographic order.
+- Strings are safe to share across fibers without locks.
+
+Built-in string methods (v0.2):
+
+```text
+length() -> int
+byte_length() -> int
+substring(start: int, length: int = -1) -> string
+contains(sub: string) -> bool
+starts_with(prefix: string) -> bool
+ends_with(suffix: string) -> bool
+index_of(sub: string) -> int          // -1 if not found
+split(sep: string) -> vector<string>
+trim() -> string
+to_lower() -> string
+to_upper() -> string
+replace(old: string, new: string) -> string
+```
+
+Examples:
+
+```xmcpp
+string s = "hello";
+string t = s;
+s += " world";              // s is a new string; t still "hello"
+println(s);                 // "hello world"
+println(t);                 // "hello"
+
+auto cleaned = "  Hello World  "
+    .trim()
+    .to_lower()
+    .replace("world", "xmcpp");   // "hello xmcpp"
+```
+
+### 4.5 Arrays and Collections
+
+All arrays and collections are heap-allocated reference types with reference semantics.
 
 #### Static Array (`array<T, N>`)
 
-- Fixed size known at compile time.
-- Size `N` is part of the type.
-- Cannot grow or shrink.
-- Elements are stored inline (or boxed if they are reference types).
-
-```xmcpp
-array<int, 4> a = {1, 2, 3, 4};
-a[0] = 10;
-// a.push(...)  // error: static array has no push
-```
+- Fixed size `N` known at compile time; size is part of the type.
+- Cannot grow or shrink; no `push`/`pop`.
+- `array<int, 4> a = {1, 2, 3, 4};` or `array<int, 4>{1, 2, 3, 4}`.
+- Indexing `a[i]`; out-of-range is a runtime error.
 
 #### Dynamic Array (`vector<T>`)
 
-- Size can change at runtime.
-- Supports `push`, `pop`, `resize`, etc.
-- Heap-allocated, reference-counted.
+- Runtime-sized, reference-counted, heap-allocated.
+- Literals: `vector<int>{1, 2, 3}`, `vector<int> v = {1, 2, 3};`.
+- Methods: `push(v)`, `pop() -> T`, `size() -> int`, `resize(n)`, `clear()`, `contains(v) -> bool`, `map<U>(fn: (T) -> U) -> vector<U>`, `filter(fn: (T) -> bool) -> vector<T>`, `for_each(fn: (T) -> void)`, `clone() -> vector<T>`.
+- `pop()` on an empty vector is a runtime error.
+
+#### Map and Set
+
+- `map<K, V>`: `m[k]` returns the value (runtime error if missing); `get(k) -> optional<V>`; `insert(k, v)`; `contains(k) -> bool`; `remove(k)`; `size() -> int`; `clear()`. Keys must satisfy `Hashable` + `Equatable`. Iteration order is unspecified. Iterating yields entries with `.key` and `.value` (and can be destructured as `auto [k, v]`).
+- `set<T>`: `insert(v)`, `contains(v)`, `remove(v)`, `size()`, `clear()`. Elements must satisfy `Hashable` + `Equatable`. Iteration order is unspecified.
+- `map`/`set` literals: `map<string, int>{{"a", 1}, {"b", 2}}`, `set<int>{1, 2, 3}`.
 
 ```xmcpp
 vector<int> v = {1, 2, 3};
 v.push(4);
 v.pop();
-println(v.size());
-```
-
-Both are reference types and live on the heap. The difference is whether the length is fixed at compile time or dynamic.
-
-```xmcpp
-vector<int> v = {1, 2, 3};
-v.push(4);
+println(v.size());                  // 3
 for (auto x : v) {
     println(x);
 }
+
+map<string, int> m{{"a", 1}, {"b", 2}};
+println(m["a"]);                    // 1
+println(m.contains("c"));           // false
 ```
 
-## 4. No Macros
+### 4.6 optional<T>
 
-- No `#define`, `#ifdef`, `#include`, `#pragma`.
-- Conditional compilation is done via **compiler flags** and build configuration:
-
-```bash
-xmcpp build --feature=debug --feature=logging
-```
-
-In code:
+`optional<T>` is a built-in reference type holding either a value of type `T` or no value.
 
 ```xmcpp
-if (feature("debug")) {
-    println("debug mode");
-}
+optional<int> a = optional<int>{42};
+optional<int> b = nil;              // empty
+optional<int> c{};                  // empty
 ```
 
-Or at the declaration level via attributes / build system filtering.
+- `has_value() -> bool`; `value() -> T` (runtime error if empty); `value_or(default: T) -> T`.
+- In conditions, an `optional<T>` is true iff it has a value: `if (a) { ... }`.
+- `a ?? default` returns the contained value or `default`.
+- `optional<T>` is compatible with `nil` for assignment and comparison (`b == nil`).
 
-## 5. Simplified Generics
+### 4.7 unknown
 
-Instead of full C++ templates, xmcpp uses constrained generics:
+`unknown` is a built-in reference type that can hold any value.
+
+- `x.is<T>() -> bool`: check whether the dynamic type is `T`.
+- `x.as<T>() -> optional<T>`: returns the value as `optional<T>`; empty on type mismatch.
+- `T(x)`: explicit conversion; requires dynamic type to match, otherwise runtime error.
+- Use before operating: `if (x.is<int>()) { ... }` or `if (auto n = x.as<int>()) { ... }`.
+- Useful for variadic arguments, reflection results, and dynamic data.
+
+### 4.8 nil
+
+- `nil` represents "no object".
+- Only reference types can be `nil`: `string`, `vector`, `map`, `set`, `array`, `optional<T>`, `class` objects, interfaces, function references, closures, `Promise`, pointers.
+- Value types (`int`, `f64`, `byte`, `char`, `bool` and other fixed-width integers) cannot be `nil`. `decimal` is a reference type and can be `nil`.
+- Comparing with `nil` checks whether the reference is empty.
+- Dereferencing or calling methods on `nil` is a runtime error.
+- `nil` is the zero value of all reference types.
+
+### 4.9 Enums
 
 ```xmcpp
-T max<T>(T a, T b) where T: Comparable {
-    return a > b ? a : b;
-}
+enum Color {
+    Red,
+    Green,
+    Blue
+};
 
-struct Box<T> {
-    value: T;
+enum Status : int {
+    Ok = 0,
+    NotFound = 404,
+    Error = 500
+};
+```
+
+Rules:
+
+- Enum members are compile-time constants and cannot be assigned.
+- Underlying type defaults to `int` (`i32`); any integer type may be specified with `: Type`.
+- Without explicit values, members auto-increment from 0. Explicit values must be unique within the enum.
+- Access: `Color.Red`, `Status.NotFound`.
+- Conversion: `int(e)` returns the underlying integer value for `int`-backed enums; use `UnderlyingType(e)` for other underlying types.
+- `.name()`: enum value returns the member name (`Color.Red.name() == "Red"`); enum type returns the type name (`Color.name() == "Color"`).
+- Iteration: `for (auto c : Color)` visits members in declaration order.
+- `switch` supports enum values; duplicate `case` values are a compile-time error.
+- Reflection: `reflect(Color).members()` returns members with `name()` and `value()`.
+- Enums can be function parameters, return values, and overload discriminators.
+
+### 4.10 Type Conversion (Go-style)
+
+Explicit conversion uses `TargetType(expr)`:
+
+```xmcpp
+int i = 42;
+f64 f = f64(i);             // 42.0
+f64 x = 3.99;
+int y = int(x);             // 3 (truncates toward zero)
+string s = "123";
+int n = int(s);             // 123 (parses)
+byte b = byte(255);
+int v = int(b);
+unknown u = "hello";
+string str = string(u);
+```
+
+Rules:
+
+- Conversion is explicit; unrelated types do not convert implicitly.
+- Numeric conversions follow truncation toward zero / standard rounding rules.
+- String ↔ number conversions parse or format; invalid parsing is a runtime error.
+- Conversion from `unknown` requires the dynamic type to match, otherwise runtime error.
+- Enum to integer uses `int(e)` / underlying type conversion.
+- `bool` does not convert to/from numbers implicitly.
+
+### 4.11 Equality, Copy, and Identity
+
+- Primitives, `string`, `decimal`, and enums compare by value with `==` / `!=` (and ordering where applicable).
+- `struct` and `class` objects, interfaces, vectors, maps, sets, and function references compare by **reference identity** unless `operator==` is overloaded.
+- Assignment and argument passing copy the reference handle for reference types; the referenced object is shared.
+- Containers provide `clone()` for a shallow copy of the container structure; user types may define a `clone()` method for deep copy.
+
+## 5. Expressions and Operators
+
+### 5.1 Arithmetic, Comparison, Logical, and Bitwise Operators
+
+- Arithmetic: `+ - * / %`, unary `+ -`, prefix/postfix `++ --`.
+- Comparison: `== != < <= > >=`; chained comparisons are not allowed (write `a < b && b < c`).
+- Logical: `!`, `&&`, `||` (short-circuit; operands must be `bool` or convertible to `bool` via the truthiness rules in §6.2).
+- Bitwise: `& | ^ ~ << >>` (integers only).
+- Arithmetic on fixed-width integers wraps in two's complement; division or modulo by zero is a runtime error.
+- Operators may be overloaded for user-defined types (§5.9).
+
+### 5.2 Assignment and Initialization
+
+```xmcpp
+x = expr;                 // assignment
+x += expr;                // compound assignment
+name := expr;             // short variable declaration (new variable, type inferred)
+auto x = expr;            // equivalent explicit form
+auto x: Type = expr;      // explicit annotation
+const int N = 10;         // constant
+```
+
+- `:=` can only declare a new variable and infers the type from the right-hand side.
+- `const` values must be initialized at declaration and cannot be modified.
+- Initialization lists: `vector<int> v{1, 2, 3};`, `array<int, 4> a = {1, 2, 3, 4};`, `Point p{1.0, 2.0};`, `map<string, int> m{{"a", 1}, {"b", 2}};`.
+- Multiple assignment (`a = b = c`) is right-associative.
+
+### 5.3 String Operations
+
+- `+` is defined for `string + string`; `+=` appends and creates a new string.
+- Indexing `s[i]` returns `char`; methods are listed in §4.4.
+- No implicit conversion between numbers and strings; use `string(x)` or template strings.
+
+### 5.4 Optional Chaining and Null Coalescing
+
+```xmcpp
+auto len = user?.name?.length();     // optional<int>: empty if any link is nil
+auto port = config.port ?? 8080;     // default when left side is nil
+auto name = user?.name ?? "anonymous";
+
+if (len) {
+    println(len.value());
 }
 ```
 
-- Generics are monomorphized (like C++ templates) but with clearer constraints.
-- No SFINAE, no template metaprogramming.
-- Compiler provides better error messages.
+- `?.` short-circuits: if the receiver is `nil` (or an empty `optional`), the whole chain evaluates to an empty result without dereferencing.
+- Result type of `?.`: if the final member/method result is a reference type `R`, the result is nullable `R` (may be `nil`); if it is a value type `T`, the result is `optional<T>` (empty on short-circuit, holding the value otherwise).
+- `??` returns the left operand unless it is `nil` (or an empty `optional`), in which case it returns the right operand.
+- `??` has lower precedence than `||` and higher than `?:`; it is right-associative.
 
-### 6.1 defer (Go-style)
+### 5.5 Range Expressions
 
-`defer` schedules a function or expression to run when the current function returns (whether normally or by early return).
+```xmcpp
+for (auto i : 0..10) { ... }         // 0..9 (exclusive end)
+for (auto i : 0..=10) { ... }        // 0..10 (inclusive)
+```
+
+- `a..b` is a half-open integer range `[a, b)`; `a..=b` is closed `[a, b]`.
+- Ranges are primarily used in range `for`; endpoints are evaluated once. If `a > b`, the range is empty.
+- Range expressions are not first-class values in v0.2 beyond iteration.
+
+### 5.6 Spread Operator
+
+```xmcpp
+auto v1 = vector<int>{1, 2, 3};
+auto v2 = vector<int>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
+
+void log(...args);
+log(...v1);                            // expand as arguments
+```
+
+- `...expr` inside a container initializer expands another container's elements.
+- `f(...v)` expands the elements of `v` into the call arguments; commonly used with variadic functions.
+- Works with `vector` and `array` values.
+
+### 5.7 Lambdas
+
+```xmcpp
+auto add = [](int a, int b) {
+    return a + b;
+};
+
+auto mul = [](int a, int b) -> int {
+    return a * b;
+};
+
+auto factor = 10;
+auto scale = [&factor](int x) {
+    return x * factor;
+};
+
+auto nums = vector<int>{1, 2, 3, 4, 5};
+auto doubled = nums.map([](int x) { return x * 2; });
+```
+
+Syntax:
+
+```text
+[capture](parameters) -> return_type { body }
+```
+
+- Captures: `[]` (none), `[&]` (all by reference), `[=]` (all by value), `[x, &y]` (explicit value/reference captures), `[this]` (capture current object in a class method).
+- Return type is optional; inferred when possible.
+- Lambdas are reference-counted heap objects (closures). Value captures are copied at creation; reference captures must not outlive the referenced object.
+- Lambdas can be stored in variables, passed as arguments, and returned.
+
+### 5.8 Function References and Member Function References
+
+```xmcpp
+int add(int a, int b) {
+    return a + b;
+}
+
+class Counter {
+public:
+    Counter(int v) : value(v) {}
+    int get() { return value; }
+    void add(int n) { value += n; }
+private:
+    int value;
+};
+
+void main() {
+    auto f = &add;
+    auto result = f(3, 4);            // 7
+
+    auto c = Counter{10};
+    auto getter = &Counter::get;
+    auto adder  = &Counter::add;
+
+    auto v = (c.*getter)();           // 10
+    (c.*adder)(5);
+    println(c.get());                 // 15
+}
+```
+
+- `&function_name` creates a reference to a free function.
+- `&Class::method` creates a reference to a member function.
+- Member function references are invoked with `.*`: `(obj.*ref)(args...)`.
+- Function references are heap-allocated, reference-counted objects; they can be stored, passed, and returned.
+- If the function is overloaded, the target type of the variable/parameter disambiguates the overload.
+
+### 5.9 Operator Overloading
+
+```xmcpp
+class Vec2 {
+public:
+    f64 x;
+    f64 y;
+
+    Vec2 operator+(Vec2 other) {
+        return Vec2{x + other.x, y + other.y};
+    }
+
+    Vec2 operator*(f64 s) {
+        return Vec2{x * s, y * s};
+    }
+};
+
+Vec2 operator*(f64 s, Vec2 v) {
+    return Vec2{s * v.x, s * v.y};
+}
+
+void main() {
+    auto a = Vec2{1.0, 2.0};
+    auto b = Vec2{3.0, 4.0};
+    auto c = a + b;                   // a.operator+(b)
+    auto d = c * 2.0;
+    auto e = 3.0 * d;                 // non-member operator*
+}
+```
+
+- Operators can be defined as member functions or free functions.
+- At least one operand must be a user-defined type.
+- Supported operators: arithmetic (`+ - * / %`), comparison (`== != < <= > >=`), assignment (`= += -= *= /= %= &= |= ^= <<= >>=`), subscript (`[]`), call (`()`), increment/decrement (`++ --`), unary (`- + ! ~`).
+- Overload resolution follows C++ rules where practical.
+- Operators on built-in types cannot be changed.
+
+### 5.10 Member Access and Indexing
+
+- `obj.member`, `ptr->member` (equivalent to `(*ptr).member`), `obj?.member`.
+- `container[index]` performs bounds-checked indexing; out-of-range is a runtime error.
+- Map indexing `m[key]` returns the value and raises a runtime error if the key is absent; use `m.get(key)` for a safe `optional<V>`.
+
+### 5.11 nameof
+
+```xmcpp
+const int MAX_SIZE = 100;
+string name = nameof(MAX_SIZE);       // "MAX_SIZE"
+```
+
+- `nameof(identifier)` is a compile-time expression returning the identifier's name as a `string`.
+- Supported for constants, variables, functions, types, and fields; the argument is not evaluated.
+- `reflect(identifier).name()` provides equivalent metadata where applicable.
+
+## 6. Statements and Control Flow
+
+### 6.1 Blocks and Scoping
+
+- `{ ... }` introduces a block scope. Variables declared in a block are visible only in that block and inner blocks; inner declarations may shadow outer ones.
+- Block exit runs pending `defer` statements (LIFO).
+- A block may be labeled: `outer: { ... }`, used by `out label;`.
+- Blocks can appear as statements anywhere a statement is allowed.
+
+### 6.2 if / else and Truthiness
+
+```xmcpp
+if (cond) {
+    ...
+} else if (other) {
+    ...
+} else {
+    ...
+}
+```
+
+Truthiness rules:
+
+- `bool`: its value.
+- Reference types, pointers, interfaces, `optional<T>`: true iff non-`nil` / has a value.
+- Numeric types are **not** implicitly convertible to `bool`; `if (1)` is a compile-time error. Use `if (x != 0)`.
+
+Condition declaration:
+
+```xmcpp
+unknown x = get_something();
+if (auto n = x.as<int>()) {       // n is the unwrapped int; true iff optional has a value
+    println(n);
+}
+```
+
+`if (auto n = expr)` declares `n` scoped to the `if`/`else` statement and tests truthiness. When `expr` is `optional<T>`, `n` has type `T` in the true branch (the condition is true only when the optional has a value). For other truthy expressions (`bool`, reference/pointer/interface), `n` has the type of `expr`.
+
+### 6.3 while / do-while / for
+
+```xmcpp
+while (cond) {
+    ...
+}
+
+do {
+    ...
+} while (cond);
+
+for (int i = 0; i < 10; i++) {
+    if (i == 5) continue;
+    if (i == 8) break;
+    println(i);
+}
+```
+
+- Traditional `for` has the C++ form `for (init; condition; step) body`; each clause may be empty.
+- `break` exits the nearest enclosing loop, `switch`, or ordinary block (see §6.6).
+- `continue` skips to the next iteration of the nearest enclosing loop.
+
+### 6.4 Range For
+
+```xmcpp
+for (auto x : container) {
+    ...
+}
+```
+
+- Works with `array`, `vector`, `map` (entries with `.key`/`.value`), `set`, `string` (yields `char`), ranges (`a..b`, `a..=b`), and enums (declaration order).
+- `auto` deduces the element type; explicit types are allowed.
+- Modifying the container's length while iterating is undefined behavior; avoid it.
+
+### 6.5 switch
+
+```xmcpp
+switch (status) {
+case Status.Ok:
+    println("ok");
+    break;
+case Status.NotFound:
+    println("not found");
+    break;
+default:
+    println("error");
+}
+```
+
+- `switch` accepts integer and enum expressions.
+- `case` labels must be compile-time constants and unique; `default` is optional.
+- Cases do **not** fall through implicitly. `break` exits the `switch`; `return`, `throw`, or `out` also exit.
+- An empty `switch` body is allowed; enum switches are not required to be exhaustive in v0.2.
+
+### 6.6 break / continue / out / Labels
+
+```xmcpp
+{
+    if (x < 0) {
+        break;                    // exits this ordinary block
+    }
+    ...
+}
+
+outer: {
+    inner: {
+        if (need_exit_all) {
+            out outer;            // exits labeled block
+        }
+        out;                      // exits nearest block
+    }
+}
+```
+
+- `break` exits the nearest enclosing loop, `switch`, or ordinary `{}` block.
+- `continue` is only valid inside a loop.
+- `out;` exits the nearest `{}` block; `out label;` exits the block labeled `label`.
+- Blocks' pending `defer` statements run on any exit (`break`, `out`, `return`, exception).
+
+### 6.7 return and Multiple Return Values
+
+```xmcpp
+void no_value() {
+    return;
+}
+
+[int, error] divide(int a, int b) {
+    if (b == 0) return [0, Error("div by zero")];
+    return [a / b, nil];
+}
+
+void main() {
+    auto [result, err] = divide(10, 2);
+    if (err) {
+        println(err.message());
+    } else {
+        println(result);          // 5
+    }
+}
+```
+
+- `return;` is valid in `void` functions; `return expr;` otherwise.
+- Multi-return type syntax: `[T1, T2, ...]`; return value: `[v1, v2, ...]`; receive with `auto [r1, r2, ...] = call(...)`.
+- A function returning `[T, error]` commonly returns `[value, nil]` on success and `[default, error]` on failure.
+
+### 6.8 Destructuring
+
+```xmcpp
+auto [a, b, c] = vector<int>{1, 2, 3};   // by position
+auto [x, y] = Point{10, 20};             // struct fields in declaration order
+auto {name, age} = user;                 // object destructuring by field name
+```
+
+- Positional destructuring `[a, b, ...]` extracts container elements by index or struct fields in declaration order.
+- Object destructuring `{name, age}` extracts fields by name, independent of field order.
+- Destructuring arity must match the number of elements/fields; mismatch is a compile-time error for structs/arrays and a runtime error for dynamic containers.
+
+### 6.9 defer
 
 ```xmcpp
 void process_file(string path) {
     auto f = open(path);
-    defer f.close();          // will run when process_file returns
+    defer f.close();
 
     auto data = f.read_all();
     if (data.length() == 0) {
-        return;               // defer still runs
+        return;                    // defer still runs
     }
-    // ...
+}
+
+void multiple() {
+    defer println("first");        // runs last
+    defer println("second");       // runs first
+    println("body");
 }
 ```
 
-- Multiple `defer`s run in **LIFO** order (last deferred runs first).
-- `defer` runs even if the function returns early.
-- Useful for cleanup (close files, release locks, etc.).
+Rules:
 
-### 6.12 nil
+- `defer expr;` schedules `expr` (usually a call) to run when the **current enclosing block** exits, whether normally, by `return`, `break`, `out`, or exception.
+- Multiple defers in the same scope run in **LIFO** order (last deferred runs first).
+- Defers in a function body run when the function returns; defers in an inner block run when that block exits.
+- Defers run even when an exception is thrown or `out` is used.
+- Return expressions are evaluated before defers run.
+- Useful for closing files, releasing locks, and cleanup.
 
-`nil` is a built-in value that represents “no object”.
+### 6.10 main Entry Point
+
+- Execution starts at `main` in the selected entry module.
+- Allowed signatures: `void main()`, `int main()`, and `async void main()` / `async int main()`. `main` may use `await` directly (it runs as a fiber entry).
+- `int main()` returns the process exit code (0 = success, non-zero = failure).
+- Command-line arguments are available via `std.env.args() -> vector<string>`.
+- Multiple files may define `main`, but the entry module must be selected explicitly when more than one exists (see requirements §16.3).
+
+## 7. Functions
+
+### 7.1 Function Declaration and Overloading
 
 ```xmcpp
-string s = nil;
-vector<int> v = nil;
-
-if (s == nil) {
-    println("s is nil");
+int add(int a, int b) {
+    return a + b;
 }
 
-// assigning nil clears the reference
-s = "hello";
-s = nil;
+void print(int x) { println(`int: ${x}`); }
+void print(string s) { println(`string: ${s}`); }
+void print(f64 x) { println(`f64: ${x}`); }
 ```
 
-#### Rules
+- Function syntax is C++-style: return type first, then name, then parameters with type before name. There is no `fn` keyword.
+- Functions can be overloaded by parameter types. Return type alone cannot distinguish overloads.
+- Overload resolution follows C++ rules where practical; ambiguous calls are compile-time errors.
+- Default parameters and named arguments are not supported in v0.2.
+- Forward declarations are allowed in the form `ReturnType name(parameter_types);`.
 
-- Only **reference types** can be `nil` (`string`, `vector`, `map`, `class` objects, interfaces, etc.).
-- Value types (`int`, `f64`, `byte`, `char`, `bool`) cannot be `nil`.
-- Comparing with `nil` checks whether the reference is empty.
-- Dereferencing or calling methods on a `nil` reference is a runtime error.
-- `nil` is the zero value for all reference types.
-
-### 6.16 Variadic Functions
-
-Functions can accept a variable number of arguments. Extra arguments are collected into a `vector`.
+### 7.2 Variadic Functions
 
 ```xmcpp
 void log(string level, ...args) {
@@ -305,8 +821,6 @@ void log(string level, ...args) {
 }
 
 int sum(...nums) {
-    // nums is vector<int> if all arguments are int,
-    // otherwise vector<unknown>
     int total = 0;
     for (auto n : nums) {
         total += n;
@@ -316,87 +830,29 @@ int sum(...nums) {
 
 void main() {
     log("info", "hello", 42, 3.14);
-    auto s = sum(1, 2, 3, 4);   // 10
+    auto s = sum(1, 2, 3, 4);       // 10
+    auto v = vector<int>{1, 2, 3};
+    auto t = sum(...v);             // 6, using spread
 }
 ```
 
-#### Rules
+- `...name` must be the last parameter and collects remaining arguments into a `vector`.
+- If all arguments share a common type, the collected vector has that type; otherwise it is `vector<unknown>`.
+- A variadic function may be called with `f(...v)` to spread a container's elements.
 
-- `...name` at the end of the parameter list collects remaining arguments.
-- The collected arguments become a `vector`.
-- If the compiler can determine a common type, it uses that; otherwise it uses `vector<unknown>`.
-- Similar to Node.js rest parameters, but typed.
+### 7.3 Lambdas and Function References
 
-### 6.17 unknown Type
+See §5.7 and §5.8.
 
-`unknown` is a built-in type that can hold any value.
+## 8. Classes, Structs, and Interfaces
 
-```xmcpp
-unknown x = 42;
-x = "hello";
-x = vector<int>{1, 2, 3};
+### 8.1 struct
 
-// must check / convert before use
-if (x.is<int>()) {
-    int n = x.as<int>();
-    println(n);
-}
-```
-
-#### Rules
-
-- `unknown` can store any type.
-- To use the value, you must explicitly convert it (`as<T>()` or type conversion).
-- Useful for variadic arguments, reflection results, and dynamic data.
-- It is a reference type.
-
-### 6.18 Type Conversion (Go-style)
-
-Explicit type conversion uses Go-like syntax: `T(value)`.
-
-```xmcpp
-int i = 42;
-f64 f = f64(i);             // 42.0
-
-f64 x = 3.99;
-int y = int(x);             // 3 (truncates)
-
-string s = "123";
-int n = int(s);             // 123 (parses)
-
-byte b = byte(255);
-int v = int(b);
-
-// from unknown
-unknown u = "hello";
-string str = string(u);
-```
-
-#### Rules
-
-- Conversion is explicit: `TargetType(expr)`.
-- Numeric conversions follow common truncation / rounding rules.
-- String ↔ number conversions parse or format.
-- Conversion from `unknown` requires the dynamic type to match (otherwise runtime error).
-- No implicit conversion between unrelated types.
-
-xmcpp supports **Go-style pointers**.
-
-```xmcpp
-int x = 10;
-int* p = &x;          // take address
-println(*p);          // dereference → 10
-
-*p = 20;
-println(x);           // 20
-
-int* q = nil;         // nil pointer
-if (q == nil) {
-    println("q is nil");
-}
-```
-
-#### With Struct / Class
+- `struct` contains **only data members**; all members are public.
+- `struct` cannot contain methods, constructors, destructors, or inheritance; use `class` for those.
+- `struct` supports generics (`struct Box<T> { T value; };`).
+- Construction uses aggregate initialization: `Point{1.0, 2.0}` or `Point p = {1.0, 2.0};`.
+- `struct` objects are heap-allocated reference types (see §13.2): copying a struct variable copies the reference handle.
 
 ```xmcpp
 struct Point {
@@ -404,87 +860,213 @@ struct Point {
     f64 y;
 };
 
-Point pt = {1.0, 2.0};
-Point* pp = &pt;
-
-println(pp->x);       // 1.0
-pp->y = 3.0;
+void main() {
+    auto p = Point{1.0, 2.0};
+    println(p.x);
+}
 ```
 
-#### Rules
+### 8.2 class
 
-- `T*` is a pointer to type `T`.
-- `&expr` takes the address of a variable.
-- `*p` dereferences a pointer.
-- `p->member` is shorthand for `(*p).member`.
-- Pointers can be `nil`.
-- **No pointer arithmetic** (`p++`, `p + 1` are not allowed).
-- Pointers are also reference-counted when they point to heap objects.
-- Prefer references / objects for most cases; use pointers when you need explicit optional or mutable sharing semantics (similar to Go).
-
-#### Notes
-
-- This coexists with the earlier “no raw pointers” rule: there is no C-style unsafe pointer arithmetic or manual memory management via pointers.
-- The common case remains reference types; pointers are available when Go-like explicit pointing is desired.
-
-xmcpp has a built-in `error` interface.
+- `class` contains data members and member functions.
+- Default access is `private`; use `public:`, `protected:`, `private:` sections.
+- All member functions are virtual by default; `virtual` may be omitted.
+- Constructors:
 
 ```xmcpp
+class Counter {
+public:
+    Counter(int v) : value(v) {}
+    Counter() : value(0) {}
+
+    int get() const { return value; }
+    void add(int n) { value += n; }
+
+private:
+    int value;
+};
+```
+
+- `Counter(10)` and `Counter{10}` both call the matching constructor. If no constructor is declared, an implicit zero-argument constructor initializes fields to their defaults.
+- Constructors can be overloaded. Initializer lists run in declaration order of the fields.
+- Destructor syntax: `~ClassName() { ... }`; it runs when the object's reference count reaches zero, before memory is released.
+- Field default initializers are allowed: `int count = 0;`.
+
+### 8.3 Access Control, this, static, and const
+
+- `public`: accessible anywhere; `protected`: accessible in the class and derived classes; `private`: accessible only within the class.
+- `this` is a pointer to the current object (`this->field`, `this->method()`); inside a method, `this->` may be omitted.
+- `static` members/methods belong to the type, not an instance: `static int count = 0;`, `static int get_count() { return count; }`. Static methods have no `this`.
+- A member function marked `const` (e.g. `int get() const`) cannot modify fields and can be called on a `const` reference/pointer.
+- Interfaces and reflection may access private members only through their documented mechanisms; normal code must respect access control.
+
+### 8.4 Inheritance and Virtual Dispatch
+
+```xmcpp
+class Shape {
+public:
+    Shape(string name) : name(name) {}
+    virtual f64 area() const { return 0.0; }
+    string name;
+};
+
+class Circle : Shape {
+public:
+    Circle(f64 r) : Shape("circle"), r(r) {}
+
+    f64 area() const override {
+        return 3.14159 * r * r;
+    }
+
+private:
+    f64 r;
+};
+
+void main() {
+    auto s = Shape{"shape"};
+    auto c = Circle{2.0};
+    Shape base = c;              // reference to the same Circle object
+    println(base.area());        // calls Circle::area
+}
+```
+
+Rules:
+
+- Single class inheritance: `class Derived : Base { ... }`.
+- Base constructor is invoked in the derived initializer list: `Derived(...) : Base(args), field(...) {}`.
+- `super.method(...)` calls the base-class implementation; `super` refers to the base subobject.
+- All member functions are virtual by default; `override` is optional but recommended; `final` on a method prevents overriding and `final` on a class prevents inheritance.
+- Dynamic dispatch is used when calling through a base reference.
+- Multiple class inheritance is not supported; multiple interface implementation is supported.
+- Abstract classes/methods are not supported in v0.2; use interfaces to express abstract contracts.
+
+### 8.5 Interfaces
+
+```xmcpp
+interface Drawable {
+    void draw();
+    f64 area();
+};
+
+interface Printable {
+    string to_string();
+};
+
+class Circle : Drawable, Printable {
+public:
+    Circle(f64 r) : r(r) {}
+
+    void draw() override { println("drawing circle"); }
+    f64 area() override { return 3.14159 * r * r; }
+    string to_string() override { return `Circle(${r})`; }
+
+private:
+    f64 r;
+};
+
+void render(Drawable d) {
+    d.draw();
+    println(d.area());
+}
+```
+
+Rules:
+
+- An `interface` declares methods only (no data members, no constructors); all methods are public and pure virtual.
+- A class implements one or more interfaces by listing them after `:` and implementing all methods. `struct` cannot implement interfaces.
+- Interface values hold a reference to the concrete object plus type information for dynamic dispatch.
+- A class may implement multiple interfaces. Interface values are reference types.
+- The built-in `error` interface is defined in §10.1.
+
+## 9. Generics
+
+### 9.1 Syntax
+
+```xmcpp
+T max<T>(T a, T b) where T: Comparable {
+    return a > b ? a : b;
+}
+
+class Box<T> {
+public:
+    Box(T v) : value(v) {}
+    T get() { return value; }
+private:
+    T value;
+};
+
+void main() {
+    auto n = max<i32>(1, 2);
+    auto s = max("a", "b");          // type inferred from arguments
+    auto b = Box<i32>{42};
+    println(b.get());
+}
+```
+
+- Generic functions and classes declare type parameters in angle brackets after the name.
+- Type arguments may be explicit (`max<i32>(1, 2)`) or inferred from arguments.
+- Generic methods on generic classes may introduce additional type parameters.
+- No SFINAE or template metaprogramming; constraints are checked at instantiation.
+
+### 9.2 Constraints
+
+Built-in constraints (v0.2):
+
+| Constraint | Requirements |
+|------------|--------------|
+| `Equatable` | `==`, `!=` |
+| `Comparable` | `Equatable` + `<`, `<=`, `>`, `>=` |
+| `Hashable` | `Equatable` + hashable for `map`/`set` keys |
+| `Numeric` | `+ - * / %`, unary `-`, comparisons |
+
+- Constraint clause: `where T: Constraint1 + Constraint2`.
+- Multiple type parameters: `where K: Hashable, V: Equatable`.
+- A constraint violation is a compile-time error at the instantiation site.
+- User-defined types satisfy constraints by implementing the required operators/methods.
+
+### 9.3 Monomorphization and Export
+
+- Generic code is monomorphized: each distinct combination of type arguments generates one concrete implementation.
+- Each `function + type arguments` combination is emitted once per program (globally deduplicated), including across modules.
+- Unused type arguments do not generate code.
+- Exported templates generate and export concrete versions for the type arguments used by the program; these versions can be imported and used like ordinary functions.
+- Symbols include type-argument information for correct linking.
+
+### 9.4 Reflection of Generic Instances
+
+- `reflect(Box<i32>)` reports the type name `"Box<i32>"`; field types are the instantiated types.
+- `__FUNC__` and `__CLASS__` include concrete type arguments in generic code (see §12.6).
+
+## 10. Error Handling
+
+### 10.1 error Interface and Standard Error
+
+```xmcpp
+// Built-in interface (compiler-provided; do not redeclare):
 interface error {
     int code();
     string message();
 };
 ```
 
-#### Implementing error
+- Any type that implements `code()` and `message()` can be used as an `error`.
+- The standard library provides `Error`:
 
 ```xmcpp
-class FileError : error {
+class Error : error {
 public:
-    int err_code;
+    Error(string message) : msg(message) {}
+    int code() override { return 0; }
+    string message() override { return msg; }
+private:
     string msg;
-
-    FileError(int c, string m) : err_code(c), msg(m) {}
-
-    int code() override {
-        return err_code;
-    }
-
-    string message() override {
-        return msg;
-    }
 };
 ```
 
-#### Usage with try / catch
+- `Error("message")` is the standard error constructor. `FileError` and other standard errors implement the same interface.
+- Returning `[T, error]` (with `nil` on success) is a common alternative to throwing for recoverable errors; `optional<T>` is also supported.
 
-```xmcpp
-void open_file(string path) {
-    if (path == "") {
-        throw FileError(404, "path is empty");
-    }
-}
-
-void main() {
-    try {
-        open_file("");
-    }
-    catch (error e) {
-        println(e.code());       // 404
-        println(e.message());    // "path is empty"
-    }
-}
-```
-
-#### Rules
-
-- `error` is a built-in interface.
-- Any type that implements `code()` and `message()` can be used as an `error`.
-- It is the recommended type to throw for recoverable errors.
-- Can be caught specifically (`catch (error e)`) or together with other types.
-- Returning `error` (or `nil`) is also a common pattern for functions that may fail.
-
-xmcpp supports C++-style `try` / `catch` / `throw`.
+### 10.2 try / catch / finally / throw
 
 ```xmcpp
 class MyError {
@@ -503,43 +1085,120 @@ void main() {
         println("no error");
     }
     catch (MyError e) {
-        println("caught: " + e.message);
+        println(`caught: ${e.message}`);
+    }
+    catch (error e) {
+        println(e.message());
     }
     catch (...) {
         println("unknown error");
     }
+    finally {
+        println("cleanup");
+    }
 }
 ```
 
-#### Syntax
+Rules:
+
+- `throw expr` throws an exception; any reference type can be thrown.
+- `catch (T e)` clauses are matched by type, most-derived first; `catch (error e)` matches any type implementing `error`; `catch (...)` catches anything and must be last.
+- `throw;` inside a `catch` block rethrows the current exception.
+- `finally` runs whether the `try` block completes normally, returns, or throws; it runs after any matching `catch` block and before control leaves the try statement.
+- Exceptions are reference-counted heap objects.
+- Uncaught exceptions terminate the current fiber (or the program if in `main`).
+- `defer` still runs when an exception is thrown.
+- When an `await`ed `Promise` rejects, the rejection is thrown at the `await` expression and can be caught with `try`/`catch`.
+- No stack-trace object is guaranteed in v0.2; implementations may provide diagnostics.
+
+### 10.3 Error Handling Styles
+
+Three styles coexist:
+
+1. `throw` / `try` / `catch` / `finally` for exceptional errors.
+2. Return `[T, error]` and check the error with `if (err)`.
+3. Return `optional<T>` for "no value" cases and check with `if (opt)` / `??`.
+
+## 11. Reflection, Tags, and Decorators
+
+### 11.1 Reflection
 
 ```xmcpp
-try {
-    // code that may throw
-}
-catch (ErrorType e) {
-    // handle specific type
-}
-catch (...) {
-    // catch all
+struct Point {
+    f64 x;
+    f64 y;
+};
+
+void main() {
+    auto p = Point{1.0, 2.0};
+    auto info = reflect(p);
+
+    println(info.name());               // "Point"
+    println(info.kind());               // "struct"
+    println(info.is_struct());          // true
+    println(info.field_count());        // 2
+
+    for (auto field : info.fields()) {
+        println(field.name());          // "x", "y"
+        println(field.type().name());   // "f64"
+    }
+
+    auto x_field = info.field("x");
+    println(x_field.get<f64>());        // 1.0
+    x_field.set(10.0);
+    println(p.x);                       // 10.0
 }
 ```
 
-#### Rules
+Reflection API (v0.2):
 
-- `throw expr` throws an exception (any reference type can be thrown).
-- `catch` clauses are matched by type (most derived first).
-- `catch (...)` catches anything.
-- Exceptions are reference-counted heap objects.
-- Uncaught exceptions terminate the fiber (or the program if in main).
-- `defer` still runs when an exception is thrown.
+```text
+reflect(type_or_value) -> TypeInfo
 
-Data members can have **Go-style tags**.
+TypeInfo:
+  name() -> string
+  kind() -> string                     // "struct" | "class" | "interface" | "enum" | "builtin"
+  is_struct() / is_class() / is_interface() / is_enum() / is_builtin() -> bool
+  field_count() -> int
+  fields() -> vector<FieldInfo>
+  field(name: string) -> FieldInfo | nil
+  methods() -> vector<MethodInfo>
+  method(name: string) -> MethodInfo | nil
+  members() -> vector<MemberInfo>      // enums
+  call(name: string, args...) -> unknown
+  call<T>(name: string, args...) -> T
+  has_decorator(name: string) -> bool
+  get_decorator(name: string) -> optional<vector<unknown>>
+
+FieldInfo:
+  name() -> string
+  type() -> TypeInfo
+  get<T>() -> T
+  set(value) -> void
+  tag(key: string) -> string | nil
+
+MethodInfo:
+  name() -> string
+
+MemberInfo:
+  name() -> string
+  value() -> unknown
+```
+
+Rules:
+
+- `reflect` works on user-defined types (struct/class/interface/enum), built-in containers, constants, and runtime objects.
+- Missing field/method returns `nil`; calling an unknown method or setting a field to an incompatible type is a runtime error.
+- Private members can be read/written via reflection (for serialization/debugging).
+- Reflection data is generated by the compiler; no external tool is required.
+- Performance-sensitive code should avoid heavy reflection in hot paths.
+
+### 11.2 Field Tags
 
 ```xmcpp
 struct User {
-    string name `json:"name" xml:"user_name"`;
-    int    age  `json:"age"`;
+    string name  `json:"name" xml:"user_name"`;
+    int    age   `json:"age"`;
     string email `json:"email,omitempty"`;
 };
 
@@ -548,54 +1207,29 @@ public:
     string id    `db:"product_id" json:"id"`;
     f64    price `json:"price"`;
 private:
-    int    stock `json:"-"`;          // ignored by json
+    int    stock `json:"-"`;          // "-" means ignored by json
 };
+
+void main() {
+    auto info = reflect(User);
+    auto name_field = info.field("name");
+    println(name_field.tag("json"));  // "name"
+    println(name_field.tag("xml"));   // "user_name"
+}
 ```
 
-#### Syntax
+- Tag syntax: `` `key:"value" key2:"value2"` `` after a field declaration.
+- Tags are backtick string literals; multiple key-value pairs are separated by spaces; values support backtick escapes.
+- Tags are compile-time metadata on `struct` and `class` data members; read via `FieldInfo.tag(key)`.
+- Missing key returns `nil`.
+- Standard conventions: `json:"-"` excludes the field from JSON; `omitempty` omits empty values. `std.json` implements these conventions.
+- Tags can be combined with decorators.
 
-```
-type name `key:"value" key2:"value2"`;
-```
-
-- Tags are string literals in backticks.
-- Multiple key-value pairs separated by spaces.
-- Commonly used for serialization, ORM, validation, etc.
-
-#### Reading Tags via Reflection
-
-```xmcpp
-auto info = reflect(User);
-auto name_field = info.field("name");
-
-auto json_tag = name_field.tag("json");   // "name"
-auto xml_tag  = name_field.tag("xml");    // "user_name"
-```
-
-#### Notes
-
-- Tags are compile-time metadata attached to fields.
-- They work on both `struct` and `class` data members.
-- Can be combined with decorators if needed.
-- Reflection provides a way to query tags by key.
-- Typical use cases: JSON/XML serialization, database mapping, form binding.
-
-xmcpp supports decorators (similar to C++ attributes or Python/TypeScript decorators).
-
-#### Syntax
-
-```xmcpp
-@decorator_name
-@decorator_name(arg1, arg2)
-```
-
-#### On Functions
+### 11.3 Decorators
 
 ```xmcpp
 @deprecated
-void old_function() {
-    // ...
-}
+void old_function() {}
 
 @inline
 int fast_add(int a, int b) {
@@ -606,22 +1240,14 @@ int fast_add(int a, int b) {
 string get_user(int id) {
     return "user";
 }
-```
 
-#### On Classes
-
-```xmcpp
 @serializable
 class User {
 public:
     string name;
     int age;
 };
-```
 
-#### On Fields
-
-```xmcpp
 class Config {
 public:
     @required
@@ -630,785 +1256,410 @@ public:
     @default(8080)
     int port;
 };
-```
-
-#### Built-in Decorators (examples)
-
-| Decorator       | Meaning                              |
-|-----------------|--------------------------------------|
-| `@deprecated`   | Mark as deprecated                   |
-| `@inline`       | Suggest inlining                     |
-| `@serializable` | Enable reflection-based serialization|
-| `@required`     | Field must be set                    |
-| `@default(v)`   | Default value                        |
-
-#### Custom Decorators
-
-Decorators can be user-defined and are visible via reflection:
-
-```xmcpp
-auto info = reflect(User);
-if (info.has_decorator("serializable")) {
-    // do serialization
-}
-```
-
-#### Rules
-
-- Decorators are compile-time metadata.
-- They can appear on functions, classes, structs, and fields.
-- Multiple decorators can be stacked.
-- The compiler and reflection system can read them.
-- They do not change the core language semantics unless a specific decorator is defined to do so.
-
-xmcpp provides built-in reflection for types, members, and functions.
-
-#### Type Information
-
-```xmcpp
-struct Point {
-    f64 x;
-    f64 y;
-};
 
 void main() {
-    auto info = reflect(Point);
-
-    println(info.name());               // "Point"
-    println(info.is_struct());          // true
-    println(info.field_count());        // 2
-
-    for (auto field : info.fields()) {
-        println(field.name());          // "x", "y"
-        println(field.type().name());   // "f64"
+    auto info = reflect(User);
+    if (info.has_decorator("serializable")) {
+        // perform serialization
     }
 }
 ```
 
-#### Reading and Writing Fields
+Syntax:
 
-```xmcpp
-auto p = Point{1.0, 2.0};
-auto info = reflect(p);
-
-auto x_field = info.field("x");
-println(x_field.get<f64>());           // 1.0
-
-x_field.set(10.0);
-println(p.x);                          // 10.0
+```text
+@name
+@name(arg1, arg2)
 ```
 
-#### Class and Methods
+Rules:
+
+- Decorators are compile-time metadata attached to functions, classes, structs, interfaces, enums, methods, and fields.
+- Multiple decorators may be stacked; they are recorded in source order.
+- Built-in decorators (v0.2):
+
+| Decorator | Meaning |
+|-----------|---------|
+| `@deprecated` | Mark as deprecated; using it emits a warning |
+| `@inline` | Hint to inline the function |
+| `@serializable` | Enable reflection-based serialization (`std.json`) |
+| `@required` | Field must be provided/checked during deserialization |
+| `@default(v)` | Default value for a field when not explicitly initialized/deserialized |
+
+- Custom decorators: any `@name` / `@name(args)` not in the built-in set is recorded as metadata and can be queried with `info.has_decorator("name")` and `info.get_decorator("name")` (returns the argument list as `optional<vector<unknown>>`).
+- Decorators do not change core language semantics unless a built-in decorator or tool explicitly interprets them.
+- Decorator arguments must be compile-time constants (literals, constants, or simple constant expressions).
+
+## 12. Compile-time Switches and Special Values
+
+### 12.1 #define and #const
 
 ```xmcpp
-class Counter {
-public:
-    int get() { return value; }
-    void add(int n) { value += n; }
-private:
-    int value;
-};
+#define DEBUG                 // defined with value 1
+#define VERSION 2             // integer constant
+#define ENABLE_LOG            // defined with value 1
 
-void main() {
-    auto c = Counter(0);
-    auto info = reflect(c);
-
-    for (auto m : info.methods()) {
-        println(m.name());
-    }
-
-    // call method by name
-    info.call("add", 5);
-    println(info.call<int>("get"));    // 5
-}
+#const MAX_CONNECTION 100     // unique, non-overridable
+#const APP_NAME "xmcpp"       // string constant
 ```
 
-#### Capabilities
+Rules:
 
-- Get type name, kind (`struct` / `class` / `interface` / built-in)
-- Enumerate fields and methods
-- Read and write field values
-- Invoke methods by name
-- Works on both compile-time-known types and runtime objects
-- Reflection data is generated by the compiler (no external tool needed)
+- Compile-time switches are **not** general-purpose macros: no parameterized macros, no token pasting, no text substitution.
+- `#define NAME` defines `NAME` as `1`; `#define NAME value` accepts an integer or string literal (or `true`/`false`). Later `#define` of the same name overrides earlier `#define` values.
+- `#const NAME value` defines a non-overridable compile-time constant. A duplicate `#const` or any attempt to redefine a `#const` name is a compile-time error.
+- `#define`/`#const` may appear in any source file or `.def` file; definitions are processed in source order (with priority rules in §12.7).
+- `#const` participates in compile-time conditionals; it is distinct from language-level `const` (which is a typed runtime/compile-time constant usable in ordinary expressions).
 
-#### Notes
+### 12.2 #import and .def Files
 
-- Reflection is available for user-defined types and built-in containers.
-- Private members can be accessed via reflection (useful for serialization, debugging).
-- Performance-sensitive code should avoid heavy reflection in hot paths.
-
-#### struct
-
-- Keyword: `struct`
-- **Only data members**, no member functions.
-- All members are public by default.
-- Used for simple data aggregation.
+```text
+// config.def
+#define DEBUG
+#define VERSION 2
+#define ENABLE_LOG
+```
 
 ```xmcpp
-struct Point {
-    f64 x;
-    f64 y;
-};
-
-auto p = Point{1.0, 2.0};
-println(p.x);
+#import "config.def"
 ```
 
-#### class
+- `#import "file.def"` imports compile-time definitions from a `.def` file.
+- Search order: current directory, then compiler include/search paths.
+- `#import` is only for `.def` files; ordinary source files use `import`.
+- A `.def` file may contain comments (`//`, `/* */`), `#define`, and `#const`; `#import` may itself import another `.def` file.
+- Importing the same `.def` file multiple times is allowed; the last processed definition wins for `#define`.
+- `#import` directives are processed in source order.
 
-- Keyword: `class`
-- Can have both **data members** and **member functions**.
-- Supports access control: `public`, `protected`, `private`.
-- All member functions are virtual by default.
-- Default access is `private` (C++ style).
+### 12.3 Conditional Compilation
+
+Supported directives:
+
+```xmcpp
+#ifdef NAME
+#ifndef NAME
+#if expression
+#elif expression
+#else
+#endif
+```
+
+- `#if` expressions support integer/string/bool literals, defined names, `defined(NAME)`, unary `!`, arithmetic/comparison operators (`+ - * / % == != < <= > >=`), logical `&& ||`, and parentheses.
+- `#ifdef NAME` is equivalent to `#if defined(NAME)`; `#ifndef NAME` is equivalent to `#if !defined(NAME)`.
+- Directives may be nested. Branches whose condition is false are discarded at compile time.
+- Conditions are evaluated using the effective definitions at that point (respecting §12.7 priority).
+- `#elif` / `#else` / `#endif` must match a preceding `#if`/`#ifdef`/`#ifndef`; mismatches are compile-time errors.
+
+### 12.4 Feature Flags and Command-Line Defines
+
+- Command line: `xmcpp build --feature=debug --feature=logging` enables feature flags.
+- In code: `feature("debug")` is a compile-time intrinsic returning `bool`; it is `true` when the corresponding feature is enabled, `false` otherwise.
+- `-D NAME` or `-D NAME=value` defines a compile-time switch from the command line; `-D` has higher priority than `#import` and source `#define` but lower than `#const` (§12.7).
+- Feature flags and `-D` defines are independent; both may be used together.
+
+### 12.5 System Definitions
+
+The compiler injects the following predefined definitions; user code cannot override them (attempting to do so is a compile-time error):
+
+| Name | Meaning | Value |
+|------|---------|-------|
+| `__XMCPP__` | Identifies the xmcpp compiler | Always defined (`1`) |
+| `__VERSION__` | Compiler version | `100` means 1.0.0 |
+| `__DEBUG__` | Debug build | Defined in debug builds |
+| `__PLATFORM__` | Target platform | `"linux"` / `"windows"` / `"macos"` etc. |
+| `__ARCH__` | Target architecture | `"x86_64"` / `"aarch64"` etc. |
+
+These definitions may be used in conditional compilation (`#ifdef __DEBUG__`, `#if __VERSION__ >= 100`) and in `#if` expressions. `__PLATFORM__` and `__ARCH__` are string constants usable in `#if` string comparisons.
+
+### 12.6 Compile-time Special Values
+
+| Identifier | Replaced with | Type |
+|------------|---------------|------|
+| `__LINE__` | Current source line number | `int` |
+| `__FUNC__` | Current function name (with concrete type args for generics) | `string` |
+| `__CLASS__` | Current class name (with concrete type args for generic classes) | `string` |
+| `__FILE__` | Current source file name | `string` |
+
+Rules:
+
+- In ordinary functions, `__FUNC__` is the function name.
+- In generic functions, `__FUNC__` is `name<arg1, arg2, ...>`, e.g. `process<i32>`, `max<i32, i64>`.
+- In generic classes, `__CLASS__` is `Name<arg1, arg2, ...>`, e.g. `Box<i32>`, `Map<string, int>`.
+- Type arguments appear in declaration order, separated by `, `.
+- `__CLASS__` is the empty string `""` outside a class/struct member.
+- Values are determined after instantiation; each concrete type combination has its own value.
+- These identifiers cannot be overridden by `#define` or `#const`.
+
+### 12.7 Definition Priority
+
+From highest to lowest (higher priority cannot be overridden by lower priority):
+
+1. **System definitions** (highest, immutable)
+2. **`#const`** (unique, non-overridable)
+3. **Command-line `-D`**
+4. **`#import`ed `.def` files** (in import order; later import wins among them)
+5. **Source-file `#define`** (lowest; later `#define` in the same source overrides earlier ones)
+
+## 13. Memory Model
+
+### 13.1 Heap Allocation and Pointers
+
+- All user-visible data is allocated on the heap, including local variables, temporary values, parameters of reference types, and return values.
+- The call stack stores only control information and handles/references to heap objects. Compilers may keep pure short-lived temporaries in registers as an optimization.
+- xmcpp supports **Go-style explicit pointers**:
+
+```xmcpp
+int x = 10;
+int* p = &x;              // take address
+println(*p);              // 10
+*p = 20;
+println(x);               // 20
+
+int* q = nil;
+if (q == nil) { println("q is nil"); }
+
+struct Point { f64 x; f64 y; };
+Point pt = {1.0, 2.0};
+Point* pp = &pt;
+println(pp->x);           // 1.0, equivalent to (*pp).x
+```
+
+Rules:
+
+- `T*` is a pointer to `T`; `&expr` takes the address of a variable/field; `*p` dereferences; `p->member` is shorthand for `(*p).member`.
+- Pointers may be `nil`.
+- **No pointer arithmetic** (`p++`, `p + 1` are not allowed).
+- Pointers are reference-counted when they point to heap objects.
+- Prefer references/objects for most code; use pointers for explicit optional or mutable sharing semantics.
+- This replaces the earlier "no pointers" draft: pointers exist, but there is no C-style unsafe pointer arithmetic or manual memory management.
+
+### 13.2 Value Types vs Reference Types
+
+- **Value types**: `bool`, fixed-width integers, `byte`, `char`, `f64`. Variables and parameters of value types have value semantics (assignment/call copies the value); the compiler may box them on the heap as an implementation detail.
+- **Reference types**: `string`, `decimal`, `array`, `vector`, `map`, `set`, `optional`, `unknown`, user `struct`/`class` objects, interfaces, function references, lambdas, `Promise`. Copying a reference increments the reference count; assignment copies the handle, so the object is shared.
+- `string` is immutable with copy-on-write; containers are mutable and shared by reference.
+
+### 13.3 Arrays and Collections
+
+- All arrays and collections live on the heap.
+- Value-type elements may be stored boxed or inline when proven safe; reference-type elements store references.
+- Collections support `clone()` for copying the container structure.
+
+### 13.4 Reference Counting, Copy-on-Write, and Destructors
+
+- Copying a reference increments the reference count; destroying a reference decrements it.
+- When the count reaches zero, the object is deallocated. For `class` objects, the destructor `~ClassName()` runs before deallocation.
+- Reference counts are atomic when an object may be shared across threads.
+- `string` modifications create a new string (copy-on-write); when refcount is 1, the implementation may optimize in place, but observable behavior is always "new string".
+- Cycles are not collected automatically in v0.2 (known limitation); weak references and cycle detection are future work.
+
+### 13.5 Thread-Local Allocation (tcmalloc-inspired)
+
+- Each thread has a thread-local cache of small free lists.
+- Fast path allocation/deallocation uses the thread-local cache without locks.
+- Empty/overflow caches interact with a central heap that manages spans and transfers memory between threads.
+- Benefits: low allocation latency, reduced lock contention, multi-threaded suitability.
+
+### 13.6 Object Layout
+
+A typical reference-counted object:
+
+```text
+[ refcount (atomic) | type info | payload ... ]
+```
+
+The user-visible reference is a pointer to this header (or a fat pointer containing the header address plus metadata).
+
+### 13.7 Function Parameters (Pass by Value)
+
+All function parameters are passed by value:
+
+- Value types: the value is copied.
+- Reference types: the **reference handle** is copied; refcount increments; the object is shared and mutations through the handle are visible to the caller.
+- Pointers: the pointer value is copied; pointed-to data can be mutated.
 
 ```xmcpp
 class Counter {
 public:
     Counter(int v) : value(v) {}
-
-    int get() {
-        return value;
-    }
-
-    void add(int n) {
-        value += n;
-    }
-
-protected:
-    void internal_reset() {
-        value = 0;
-    }
-
+    void add(int n) { value += n; }
+    int get() const { return value; }
 private:
     int value;
 };
 
-void main() {
-    auto c = Counter(10);
-    c.add(5);
-    println(c.get());
-}
-```
-
-#### Access Control
-
-| Specifier   | Meaning                                      |
-|-------------|----------------------------------------------|
-| `public`    | Accessible from anywhere                     |
-| `protected` | Accessible from the class and derived classes|
-| `private`   | Accessible only from within the class        |
-
-- `struct` has no access control (all public).
-- `class` defaults to `private` if no specifier is given.
-
-xmcpp supports explicit **interface** types.
-
-```xmcpp
-interface Drawable {
-    void draw();
-    f64 area();
-};
-
-class Circle : Drawable {
-    f64 r;
-
-    void draw() override {
-        println("drawing circle");
-    }
-
-    f64 area() override {
-        return 3.14159 * r * r;
-    }
-};
-
-class Rect : Drawable {
-    f64 w, h;
-
-    void draw() override {
-        println("drawing rect");
-    }
-
-    f64 area() override {
-        return w * h;
-    }
-};
-
-void render(Drawable d) {
-    d.draw();
-    println(d.area());
-}
-
-void main() {
-    auto c = Circle{5.0};
-    auto r = Rect{3.0, 4.0};
-
-    render(c);
-    render(r);
-}
-```
-
-#### Rules
-
-- An `interface` only declares methods (no data members).
-- All methods in an interface are pure virtual.
-- A `struct` implements an interface by inheriting from it and providing the methods.
-- Interfaces are reference types.
-- A type can implement multiple interfaces.
-- Interface values hold a reference to the concrete object + type information (for dynamic dispatch).
-
-#### Multiple Interfaces
-
-```xmcpp
-interface Printable {
-    string to_string();
-};
-
-class Circle : Drawable, Printable {
-    // must implement both Drawable and Printable
-};
-```
-
-#### All Member Functions Are Virtual
-
-In xmcpp, **all member functions are virtual by default**.
-
-```xmcpp
-struct Shape {
-    virtual f64 area() {          // virtual is optional, all are virtual
-        return 0.0;
-    }
-};
-
-struct Circle : Shape {
-    f64 r;
-
-    f64 area() override {         // override is optional but recommended
-        return 3.14159 * r * r;
-    }
-};
-
-void main() {
-    Shape s = Circle{2.0};        // actually a reference
-    println(s.area());            // calls Circle::area
-}
-```
-
-- No need to write `virtual` (it is the default).
-- `override` is optional but can be used for clarity.
-- Dynamic dispatch is used when calling through a base reference.
-
-#### Function Overloading
-
-Functions can be overloaded based on parameter types (C++ style).
-
-```xmcpp
-void print(int x) {
-    println("int: " + x);
-}
-
-void print(string s) {
-    println("string: " + s);
-}
-
-void print(f64 x) {
-    println("f64: " + x);
-}
-
-void main() {
-    print(42);            // calls print(int)
-    print("hello");       // calls print(string)
-    print(3.14);          // calls print(f64)
-}
-```
-
-- Overload resolution follows C++ rules where practical.
-- Applies to both free functions and member functions.
-- Return type alone cannot be used to distinguish overloads.
-
-xmcpp supports C++-style operator overloading.
-
-```xmcpp
-class Vec2 {
-    f64 x;
-    f64 y;
-
-    // member operator
-    Vec2 operator+(Vec2 other) {
-        return Vec2{x + other.x, y + other.y};
-    }
-
-    Vec2 operator*(f64 s) {
-        return Vec2{x * s, y * s};
-    }
-};
-
-// non-member operator
-Vec2 operator*(f64 s, Vec2 v) {
-    return v * s;
-}
-
-void main() {
-    auto a = Vec2{1.0, 2.0};
-    auto b = Vec2{3.0, 4.0};
-    auto c = a + b;          // calls a.operator+(b)
-    auto d = c * 2.0;
-    auto e = 3.0 * d;        // calls non-member operator*
-}
-```
-
-#### Supported Operators
-
-Most C++ operators can be overloaded, including:
-
-- Arithmetic: `+` `-` `*` `/` `%`
-- Comparison: `==` `!=` `<` `>` `<=` `>=`
-- Assignment: `=` `+=` `-=` etc.
-- Subscript: `[]`
-- Call: `()`
-- Increment/Decrement: `++` `--`
-
-#### Rules
-
-- Can be defined as member functions or free functions.
-- At least one operand must be a user-defined type.
-- Follows C++ overload resolution rules where practical.
-- Operators on built-in types (`int`, `f64`, `string`, etc.) cannot be changed.
-
-xmcpp supports references to functions and member functions.
-
-#### Free Function Reference
-
-```xmcpp
-int add(int a, int b) {
-    return a + b;
-}
-
-void main() {
-    // function reference
-    auto f = &add;
-    auto result = f(3, 4);   // 7
-}
-```
-
-#### Member Function Reference
-
-```xmcpp
-class Counter {
-    int value;
-
-    int get() {
-        return value;
-    }
-
-    void add(int n) {
-        value += n;
-    }
-};
-
-void main() {
-    auto c = Counter{10};
-
-    // member function reference
-    auto getter = &Counter::get;
-    auto adder  = &Counter::add;
-
-    auto v = (c.*getter)();     // 10
-    (c.*adder)(5);
-    println(c.value);           // 15
-}
-```
-
-#### Notes
-
-- `&function_name` creates a reference to a free function.
-- `&Class::method` creates a reference to a member function.
-- Member function references are called with the `.*` operator (object on the left).
-- Function references are heap-allocated, reference-counted objects.
-- They can be stored, passed, and returned like other reference types.
-
-xmcpp supports lambdas with a concise syntax:
-
-```xmcpp
-// basic lambda
-auto add = [](int a, int b) {
-    return a + b;
-};
-
-// with explicit return type
-auto mul = [](int a, int b) -> int {
-    return a * b;
-};
-
-// capturing by reference (default for reference types)
-auto factor = 10;
-auto scale = [&factor](int x) {
-    return x * factor;
-};
-
-// usage
-auto result = add(3, 4);
-```
-
-#### Syntax
-
-```
-[capture](parameters) -> return_type { body }
-```
-
-- `capture` can be empty `[]`, `[&]` (capture all by reference), or explicit `[&x, y]`.
-- Return type is optional (inferred when possible).
-- Lambdas are reference-counted heap objects (closures).
-- They can be stored in `auto` variables or passed to functions.
-
-#### Example with vector
-
-```xmcpp
-auto nums = vector<int>{1, 2, 3, 4, 5};
-auto doubled = nums.map([](int x) { return x * 2; });
-```
-
-```xmcpp
-void example() {
-    auto x = 10;
-    defer println("deferred: " + x);
-
-    if (x > 5) {
-        return;
-    }
-}
-```
-
-```xmcpp
-int factorial(int n) {
-    if (n <= 1) return 1;
-    return n * factorial(n - 1);
-}
-
-void main() {
-    auto result = factorial(5);
-    println(result);
-}
-```
-
-- Function definition uses C++ style: return type first, then name, then parameters with type before name.
-- `auto` for local variables with type inference (C++ style). Explicit types are also allowed.
-- `struct` for data structures.
-- No classes with inheritance by default (composition preferred). Optional `class` with limited inheritance later.
-- `defer` for deferred execution (Go style).
-- No `fn` keyword.
-
-## 7. LLVM IR Generation
-
-xmcpp compiles directly to LLVM IR.
-
-- Each module produces LLVM IR.
-- Built-in types map to efficient LLVM constructs:
-  - Value types (`i8`, `i16`, `i32`, `i64`, `i128`, `u8`, `u16`, `u32`, `u64`, `u128`, `f64`, `byte`, `char`, `bool`) → direct LLVM integers/floats
-  - Reference types (`string`, `vector`, `map`, `decimal`, user structs, etc.) → fat pointer + reference count
-  - `string` → `{ ptr, len, refcount }`
-  - `vector<T>` → dynamic array with capacity + refcount
-  - `map` → hash table + refcount
-  - `decimal` → compiler runtime decimal type with refcount
-- No separate compilation of headers.
-- Final linking is done by `llc` + system linker, or via LLVM's own tools.
-
-Example compilation flow:
-
-```
-xmcpp source.xmcpp → LLVM IR (.ll) → llc → object → link → executable
-```
-
-## 8. Memory Model
-
-### 8.1 No Pointers, No Stack Allocation
-
-xmcpp has **no pointer type**. There is no `&`, `*`, or manual address manipulation.
-
-**All data is allocated on the heap**, including:
-
-- Local variables
-- Temporary values
-- Function parameters (for reference types)
-- Return values
-
-There is **no stack allocation** of user data. The call stack only stores control information and references (handles) to heap objects.
-
-### 8.2 Value Types vs Reference Types
-
-Even value types (`i32`, `i64`, `f64`, `byte`, `char`, `bool`) are boxed on the heap when stored as variables or passed around. Only extremely short-lived compiler-internal temporaries may stay in registers.
-
-- **Value types** (integers, `f64`, `byte`, `char`, `bool`):
-  - When used as variables or stored in containers → boxed on the heap with reference counting.
-  - The compiler may keep them in registers for pure computation.
-
-- **Reference types** (`string`, `vector`, `map`, `decimal`, user `struct`s, etc.):
-  - Always heap-allocated.
-  - Managed by reference counting.
-
-### 8.3 Arrays and Collections
-
-All arrays and collections live on the heap.
-
-- Elements that are value types are stored as boxed references (or inline if the compiler can prove it is safe and beneficial, but the default is heap).
-- Elements that are reference types are stored as references.
-
-```xmcpp
-// All of these are heap-allocated
-auto nums: array<i32, 4> = {1, 2, 3, 4};
-auto names: array<string, 2> = {"alice", "bob"};
-
-auto prices: vector<decimal> = {};
-prices.push(decimal("19.99"));
-```
-
-### 8.4 Reference Counting and Smart-Pointer Style
-
-All reference types behave like **C++ smart pointers** (`shared_ptr`-like):
-
-- Copying a reference increments the reference count.
-- Destroying a reference decrements the reference count.
-- When the count reaches zero, the object is deallocated.
-- The reference itself is a small handle (pointer + metadata), not the object data.
-
-```xmcpp
-auto a: string = "hello";     // refcount = 1
-auto b = a;                   // refcount = 2 (copy of reference)
-// a and b go out of scope → refcount = 0 → free
-```
-
-### 8.5 Thread-Local Allocation (tcmalloc-inspired)
-
-Memory allocation follows a **tcmalloc-style** design:
-
-- **Each thread has its own thread-local cache** (small free lists for common sizes).
-- Fast path: allocation and deallocation hit the thread-local cache (no locks).
-- When the thread-local cache is empty or too full, it interacts with a **central heap**.
-- The central heap manages larger spans and transfers memory between threads.
-- Reference counting is atomic when the object may be shared across threads.
-
-Benefits:
-- Very low allocation latency in the common case.
-- Reduced lock contention.
-- Suitable for multi-threaded programs.
-
-### 8.6 Object Layout
-
-A typical reference-counted object in memory:
-
-```
-[ refcount (atomic) | type info | payload ... ]
-```
-
-The user-visible reference is a pointer to this header (or a fat pointer containing the header address + extra metadata if needed).
-
-### 8.7 Function Parameters (Pass by Value)
-
-**All function parameters are passed by value.**
-
-- For value types (`int`, `f64`, `byte`, `char`, `bool`): the value is copied.
-- For reference types (`string`, `vector`, `class` objects, interfaces, etc.): the **reference** (handle) is copied. The object itself is not copied. Reference count is incremented.
-- For pointers (`T*`): the pointer value is copied.
-
-```xmcpp
-void modify_int(int x) {
-    x = 100;                 // only modifies the copy
-}
-
-void modify_string(string s) {
-    s = "changed";           // only changes the local reference
-}
-
-void modify_object(Counter c) {
-    c.add(10);               // modifies the shared object (reference copied)
-}
-
-void modify_via_pointer(int* p) {
-    *p = 100;                // modifies the pointed-to value
-}
+void modify_int(int x) { x = 100; }
+void modify_string(string s) { s = "changed"; }
+void modify_object(Counter c) { c.add(10); }
+void modify_via_pointer(int* p) { *p = 100; }
 
 void main() {
     int a = 1;
-    modify_int(a);           // a remains 1
+    modify_int(a);              // a remains 1
 
     string s = "hello";
-    modify_string(s);        // s remains "hello"
+    modify_string(s);           // s remains "hello"
 
     auto c = Counter(0);
-    modify_object(c);        // c is modified (shared)
+    modify_object(c);           // c is modified (shared reference)
 
-    modify_via_pointer(&a);  // a becomes 100
+    modify_via_pointer(&a);     // a becomes 100
 }
 ```
 
-#### Summary
+## 14. Concurrency Model
 
-| Parameter Type     | What is Copied          | Effect on Original      |
-|--------------------|-------------------------|-------------------------|
-| Value type         | The value itself        | No effect               |
-| Reference type     | The reference (handle)  | Shared object can be mutated |
-| Pointer            | The pointer value       | Pointed-to data can be mutated |
+### 14.1 Fibers and Promise
 
-- All user-visible variables and parameters are references to heap objects.
-- Value types are boxed when they become variables or are passed to functions.
-- Temporary pure computations may stay in registers, but anything that has a name or escapes is on the heap.
-
-```xmcpp
-void process(string s) {          // s is a heap reference
-    auto x: i32 = 42;             // x is boxed on the heap
-    println(s);
-}
-```
-
-## 9. Concurrency Model
-
-### 9.1 Fibers and Promise (Node.js style)
-
-xmcpp has **no `spawn`**. Concurrency is expressed with **Promise**, following Node.js style.
+xmcpp has no `spawn`; concurrency is expressed with `async`/`await` and `Promise`, Node.js style.
 
 ```xmcpp
 async string fetch_user(int id) {
-    auto data = await http.get("/user/" + id);
+    auto data = await http.get("/user/" + string(id));
     return data.body;
 }
 
-void main() {
-    // Calling an async function returns a Promise
-    auto p1: Promise<string> = fetch_user(1);
-    auto p2: Promise<string> = fetch_user(2);
-
-    // await a Promise
-    auto user1 = await p1;
-    auto user2 = await p2;
-
-    println(user1);
-    println(user2);
-}
-```
-
-#### Promise
-
-- `Promise<T>` is a built-in type.
-- Calling an `async fn` returns a `Promise<T>`.
-- A Promise represents a fiber that will eventually produce a value of type `T`.
-- Promises are reference-counted heap objects.
-
-#### await
-
-- `await promise` suspends the current fiber until the Promise is resolved.
-- When the Promise completes, the fiber resumes with the result.
-- Syntax and behavior are intentionally close to Node.js.
-
-#### async fn
-
-- An `async fn` always returns a `Promise`.
-- Inside an `async fn`, you can use `await`.
-
-```xmcpp
 async vector<string> load_all() {
     auto p1 = fetch_user(1);
     auto p2 = fetch_user(2);
     return { await p1, await p2 };
 }
+
+async void main() {
+    auto p1: Promise<string> = fetch_user(1);
+    auto p2: Promise<string> = fetch_user(2);
+    auto user1 = await p1;
+    auto user2 = await p2;
+    println(user1);
+    println(user2);
+}
 ```
 
-#### Creating a Promise manually (optional)
+### 14.2 async/await Rules
 
-```xmcpp
-auto p = Promise<i32>.resolve(42);
-auto v = await p;   // 42
-```
-
-### 9.2 Runtime Thread Pool (Go-like)
-
-### 9.2 Runtime Thread Pool (Go-like)
-
-### 9.2 Runtime Thread Pool (Go-like)
-
-Under the hood, the runtime uses a **thread pool** to execute fibers:
-
-- At startup, the runtime queries the number of CPU cores.
-- It creates **exactly one worker thread per logical core** (e.g. 8 cores → 8 threads).
-- **At most N fibers run simultaneously**, where N is the number of worker threads.
-- All other fibers are suspended and waiting to be scheduled.
-- The scheduler multiplexes many fibers onto these fixed worker threads.
-
-This is the same philosophy as Go: the number of OS threads is tied to CPU cores, and a large number of lightweight fibers are scheduled on top of them.
-
-### 9.3 Async / Await and Promise
-
-- `Promise<T>` is a first-class built-in type.
+- An `async` function always returns a `Promise<T>`; `async void` returns `Promise<void>`.
+- `await expr` requires `expr` to be a `Promise<T>`; it suspends the current fiber until the Promise settles.
+- `await` is allowed inside `async` functions, `async` lambdas, and `main` (which runs as a fiber entry). It is not allowed in ordinary synchronous functions.
 - `await` only suspends the current fiber, not the worker thread.
-- Multiple fibers can wait on different Promises concurrently.
-- The programming model is intentionally close to Node.js `async`/`await` + `Promise`.
+- If the awaited Promise rejects, the rejection is thrown as an exception at the `await` expression; use `try`/`catch` around it.
+- `Promise<T>` is a built-in, reference-counted heap type.
 
-### 9.4 Scheduling
-
-- Fibers are cooperatively scheduled.
-- A fiber yields at `await` points, explicit `yield`, or when the runtime performs blocking operations.
-- The scheduler picks a ready fiber and runs it on an available worker thread.
-- Because there are only as many worker threads as CPU cores, the maximum number of simultaneously executing fibers equals the core count.
-
-### 9.4 Example
+### 14.3 Promise API
 
 ```xmcpp
-module main;
+async void main() {
+    auto p = Promise<i32>.resolve(42);
+    auto v = await p;                     // 42
 
-import std.io;
+    auto failed = Promise<i32>.reject(Error("failed"));
+    try {
+        auto x = await failed;
+    } catch (error e) {
+        println(e.message());
+    }
 
-void task(int n) {
-    println("running task " + n);
+    auto next = p.then([](i32 value) { return value + 1; });
+    auto recovered = failed.catch([](error e) { return 0; });
+}
+```
+
+- `Promise<T>.resolve(value)` creates a fulfilled Promise; `Promise<T>.reject(error)` creates a rejected Promise.
+- `p.then(onFulfilled)` returns a new Promise for the callback result; `p.catch(onRejected)` handles rejection.
+- `Promise.all(vector<Promise<T>>)` waits for all Promises and returns `Promise<vector<T>>` (rejects on the first rejection).
+- Cancellation/timeouts are not part of v0.2.
+- Promise callbacks and continuations run on the runtime's worker threads; avoid unsynchronized mutation of shared objects.
+
+### 14.4 Runtime Thread Pool and Scheduling
+
+- At startup, the runtime queries the number of logical CPU cores and creates exactly one worker thread per core.
+- At most N fibers run simultaneously, where N is the number of worker threads; other fibers are suspended and scheduled cooperatively.
+- A fiber yields at `await`, explicit `yield`, or runtime blocking operations.
+- `yield;` is a statement that cooperatively yields the current fiber, allowing other ready fibers to run.
+- The scheduler picks ready fibers and runs them on available worker threads.
+
+```xmcpp
+async void task(int n) {
+    println(`running task ${n}`);
 }
 
-void main() {
+async void main() {
+    auto tasks = vector<Promise<void>>{};
     for (int i = 0; i < 1000; i++) {
-        auto p = task(i);
+        tasks.push(task(i));
+    }
+    for (auto p : tasks) {
+        await p;
     }
 }
 ```
 
-## 10. Example Program
+### 14.5 Shared Data and Synchronization
 
-```xmcpp
-module main;
+- Immutable `string` values are safe to share across fibers without locks.
+- Reference types can be shared across fibers; reads are safe, but concurrent unsynchronized mutation is a data race and undefined behavior.
+- v0.2 does not provide channels or built-in lock primitives; communicate via `Promise`/`await` or restrict shared data to immutable/read-only access. Channels and synchronization primitives are planned as future extensions.
 
-import std.io;
+## 15. LLVM IR Generation
 
-void main() {
-    auto name: string = "xmcpp";
-    auto numbers: vector<int> = {1, 2, 3, 4, 5};
+- xmcpp compiles directly to LLVM IR; no traditional header/object separation for language-level modules.
+- Type mapping:
+  - Value types (`bool`, `i8`..`i128`, `u8`..`u128`, `byte`, `char`, `f64`) map to direct LLVM integers/floats when unboxed; when stored as variables or in containers they may be boxed with reference counting.
+  - Reference types (`string`, `vector`, `map`, `set`, `array`, `decimal`, `optional`, `unknown`, user structs/classes, interfaces, closures, Promise) map to reference-counted heap objects / fat pointers.
+  - `string` → `{ ptr, len, refcount }`-style header.
+  - `vector<T>` → dynamic array with capacity + refcount; `map` → hash table + refcount; `decimal` → runtime decimal type with refcount.
+  - `enum` → underlying integer representation.
+- Each module produces LLVM IR; modules are linked by the compiler/driver.
+- Exceptions and fibers are lowered to runtime calls provided by the runtime library.
+- Compilation flow:
 
-    println("Hello from " + name);
-
-    for (auto n : numbers) {
-        if (n % 2 == 0) {
-            println(n);
-        }
-    }
-}
+```text
+source.xmcpp → LLVM IR (.ll) → llc → object → link (static xmcpp runtime + used stdlib) → standalone executable
 ```
 
-## 11. Differences from C++
+- **Build output**: each program builds into a single standalone executable, similar to Go's `go build` output. The xmcpp runtime (reference counting, allocator, exception handling, fiber scheduler/thread pool, Promise, reflection metadata) and the used standard library code are statically linked into that file. The executable must not require an installed xmcpp toolchain, a separate runtime/VM, or extra dynamic libraries (`.so`/`.dll`/`.dylib`), apart from basic OS system libraries. It can be copied to another machine with the same OS and CPU architecture and run directly.
+- `xmcpp run` uses the same compilation pipeline (temporary executable or in-memory JIT); `xmcpp build --emit-llvm` may emit `.ll` for inspection.
 
-| Feature              | C++                  | xmcpp                     |
-|----------------------|----------------------|---------------------------|
-| Headers              | Yes (`#include`)     | No                        |
-| Macros               | Yes                  | No                        |
-| Modules              | C++20 (optional)     | Required & simple         |
-| string / vector      | Library types        | Built-in                  |
-| Templates            | Full power + complexity | Simplified generics   |
-| Compilation model    | Multiple TUs + link  | Direct to LLVM IR         |
-| Conditional compile  | Preprocessor         | Compiler flags            |
+## 16. Standard Library Overview
 
-## 12. Roadmap (Suggested)
+The standard library is imported with `std.<name>`:
 
-- v0.1: Core language + built-ins + LLVM backend
-- v0.2: Better generics constraints, more standard collections
-- v0.3: Interop with existing C libraries
-- Future: Optional C++ compatibility mode (limited)
+| Module | Contents |
+|--------|----------|
+| `std.io` | `println(value...)`, `print(value...)`, `eprintln(...)`, basic input |
+| `std.fs` | `File`, `open(path, mode="r")`, `readFile(path)`, `writeFile(path, data)`; `File` methods `read_all()`, `read_line()`, `write(s)`, `close()` |
+| `std.math` | `abs`, `min`, `max`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `floor`, `ceil`, `round`, constants `PI` |
+| `std.string` | string utility helpers not built into `string` |
+| `std.collections` | `sort`, `reverse`, `find`, etc. |
+| `std.json` | `to_json(value) -> string`, `from_json<T>(text) -> T` using reflection and field tags |
+| `std.http` | `http.get(url) -> Promise<Response>` (response has `.status`, `.body`); planned/optional in v0.2 |
+| `std.env` | `args() -> vector<string>`, `exit(code: int)` |
+
+- `println` accepts any printable value and prints its string representation followed by a newline; multiple arguments are concatenated/printed in order. `print` omits the trailing newline.
+- `string(value)` converts primitives, enums, and strings; user types may implement `string to_string()` for printing/interpolation.
+- `Error` is available as a standard error type (see §10.1). File operations throw `FileError` (implements `error`) on failure.
+
+## 17. Differences from C++
+
+| Feature | C++ | xmcpp |
+|---------|-----|-------|
+| Headers | Yes (`#include`) | No; `import` / `export` |
+| Macros | Full preprocessor | No general macros; compile-time switches only |
+| Modules | C++20 optional | Required and simple |
+| `string` / `vector` | Library types | Built-in |
+| Templates | Full power + complexity | Simplified constrained generics |
+| Compilation model | Multiple TUs + link | Direct LLVM IR generation |
+| Conditional compilation | Preprocessor | `#define`/`#const`/`#if*` + compiler flags |
+| Memory | Manual/RAII | All heap + reference counting + Go-style pointers (no pointer arithmetic) |
+| Concurrency | Threads / coroutines | Fibers + `Promise` / `async` / `await` |
+
+## 18. Roadmap (Suggested)
+
+- v0.1: Core language + built-ins + LLVM backend (MVP)
+- v0.2: Complete spec (this document), generics constraints, collections, async/Promise runtime, reflection/decorators/tags, compile-time switches
+- v0.3: Interop with C libraries, standard library expansion, performance work
+- Future: weak references/cycle handling, channels/synchronization primitives, package manager, optional limited C++ compatibility mode
 
 ---
 
-**Status**: Draft specification for discussion and implementation.
-**Target**: Fast-to-compile, clean, LLVM-based systems language with C++ familiarity.
+**Status**: Draft specification v0.2 for discussion and implementation.
+**Target**: Fast-to-compile, clean, LLVM-based language with C++ familiarity, Go-style ergonomics, and Node.js-style async.
