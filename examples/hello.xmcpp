@@ -1,6 +1,20 @@
 // examples/hello.xmcpp
 // 最简单的 xmcpp 程序
 
+struct Point {
+    f64 x;
+    f64 y;
+};
+
 void main() {
-    println("hello xmcpp， 我的第一个编译器！！！");
+    auto count = 0;                 // 推断为 i32
+    auto name = "xmcpp";            // 推断为 string
+    auto p = Point{1.0, 2.0};       // 推断为 Point
+    auto a: i32 = 42;               // 也可以同时显式标注类型
+    println(`${name}: ${count} ${p.x} ${a}`);
 }
+
+
+// void main() {
+//     println("hello xmcpp， 我的第一个编译器！！！");
+// }
