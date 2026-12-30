@@ -8,9 +8,11 @@ void main() {
     println("hello xmcpp");
     println("sum=", 1 + 2);
 
+
     auto con = console();
     con.println("stdout tty=", con.stdout_is_tty());
     con.eprintln("this goes to stderr");
+    con.write_line("this goes to stdout");
 
     if (con.stdin_is_tty()) {
         auto name = prompt("name: ");
