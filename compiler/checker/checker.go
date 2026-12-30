@@ -165,6 +165,9 @@ func (c *Checker) initBuiltinTypes() {
 	}
 	c.builtinTypes["error"].Methods["code"] = []*FuncInfo{c.builtinTypes["error"].OwnMethods[0]}
 	c.builtinTypes["error"].Methods["message"] = []*FuncInfo{c.builtinTypes["error"].OwnMethods[1]}
+	for _, m := range c.builtinTypes["error"].OwnMethods {
+		m.Receiver = c.builtinTypes["error"]
+	}
 	types.Error.DeclType = c.builtinTypes["error"]
 }
 

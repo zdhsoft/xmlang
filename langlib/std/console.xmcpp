@@ -105,10 +105,18 @@ public:
         std_err().write(join_values(...args));
     }
 
-    void eprintln(...args) {
+    void     eprintln(...args) {
         auto err = std_err();
         err.write(join_values(...args) + "\n");
         err.flush();
+    }
+
+    i32 write(string data) {
+        return std_out().write(data);
+    }
+
+    void write_line(string data) {
+        std_out().write_line(data);
     }
 
     string read_line() {

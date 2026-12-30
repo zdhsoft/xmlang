@@ -494,6 +494,13 @@ func intToKey(v int64) string {
 }
 
 func (c *Checker) checkReturn(s *ast.ReturnStmt) {
+	if c.lambdaStack > 0 {
+		// Lambda return types are checked against the lambda signature.
+		if s.Value != nil {
+			c.checkExpr(s.Value, false)
+		}
+		return
+	}
 	fn := c.curFunc
 	if fn == nil {
 		// Inside a lambda or a class field initializer: return type is lambda's.
@@ -739,7 +746,11 @@ func (c *Checker) checkFuncBodyInner(fn *FuncInfo) {
 	c.pushBlock(true)
 	// `this` inside instance methods.
 	if fn.Receiver != nil && !fn.IsStatic {
-		_ = c.declareLocal("this", fn.Receiver.Sem, nil, false)
+		vi := c.declareLocal("this", fn.Receiver.Sem, nil, false)
+		if vi != nil {
+			vi.IsThis = true
+		}
+		c.thisVar = vi
 	}
 	// Parameters.
 	for _, p := range fn.Params {

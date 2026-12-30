@@ -1882,10 +1882,15 @@ func (c *Checker) checkMethodCall(e *ast.CallExpr, recvT *types.Type, ms []*Func
 	if fi.IsCtor {
 		res = recvT
 	}
+	var recvExpr ast.Expr
+	if me, ok := e.Fun.(*ast.MemberExpr); ok {
+		recvExpr = me.X
+	}
 	c.Info.Calls[e] = &CallInfo{
 		Kind:     CallMethod,
 		Method:   fi,
 		Func:     fi,
+		RecvExpr: recvExpr,
 		RecvType: recvT,
 		Args:     argTypes,
 		Type:     res,
@@ -2106,7 +2111,8 @@ func (c *Checker) checkCtorCall(e *ast.CallExpr, td *TypeDef) *types.Type {
 	var ctor *FuncInfo
 	if len(td.Ctors) > 0 {
 		ms := c.substituteMethods(td.Ctors, inst)
-		ctor, ambiguous := c.pickOverload(ms, argTypes, e)
+		var ambiguous bool
+		ctor, ambiguous = c.pickOverload(ms, argTypes, e)
 		if ctor == nil {
 			if ambiguous {
 				c.diagAt(e, "ambiguous constructor call for %s", td.Name)
@@ -2202,13 +2208,13 @@ func (c *Checker) checkIsAs(e *ast.CallExpr, me *ast.MemberExpr, recvT *types.Ty
 	}
 	if me.Name == "is" {
 		c.Info.IsChecks[e] = targ
-		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "is", Target: targ, RecvType: recvT, Type: types.Bool}
+		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "is", Target: targ, RecvType: recvT, RecvExpr: me.X, Type: types.Bool}
 		c.Info.Types[e] = types.Bool
 		return types.Bool
 	}
 	res := types.Optional(targ)
 	c.Info.AsChecks[e] = targ
-	c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "as", Target: targ, RecvType: recvT, Type: res}
+	c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "as", Target: targ, RecvType: recvT, RecvExpr: me.X, Type: res}
 	c.Info.Types[e] = res
 	return res
 }

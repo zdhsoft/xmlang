@@ -221,7 +221,7 @@ static void xm_string_dtor(void *p) {
     s->data = NULL;
 }
 
-static XmTypeInfo xm_ti_string = {
+XmTypeInfo xm_ti_string = {
     "string", XM_TYPE_STRING, XM_KIND_BUILTIN, -1, NULL, 0, xm_string_dtor, NULL, 0
 };
 
