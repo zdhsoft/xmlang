@@ -12,7 +12,7 @@
 - [x] 建立目录结构（`cmd/`、`internal/lexer`、`internal/parser`、`internal/checker`、`internal/codegen`、`runtime/`、`tests/`）
 - [x] 实现命令行框架（cobra 或标准 flag）
 - [x] 能打印版本和帮助
-- [ ] 建立文档与测试目录（`docs/`、`examples/`、`tests/`）
+- [x] 建立文档与测试目录（`docs/`、`examples/`、`tests/`）
 
 **验收**：`xmcpp --help` 能运行
 
@@ -23,7 +23,7 @@
 - [x] Compile-time Switch Processor：`#define`、`#const`、`#import`、`#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/`#endif`
 - [x] 定义优先级（系统定义 > `#const` > `-D` > `.def` 导入 > 源文件 `#define`）
 - [x] `.def` 文件解析与搜索路径、重复导入处理
-- [ ] 系统定义（`__XMCPP__`、`__VERSION__`、`__DEBUG__`、`__PLATFORM__`、`__ARCH__`）与 `feature()`、`-D`
+- [x] 系统定义（`__XMCPP__`、`__VERSION__`、`__DEBUG__`、`__PLATFORM__`、`__ARCH__`）与 `feature()`、`-D`
 - [x] Token 定义
 - [x] 基本字面量（整数及后缀、浮点、布尔、字符、字符串、模板字符串 `` `...${}...` ``）
 - [x] 关键字与运算符
@@ -46,7 +46,7 @@
 - [x] `async`/`await`/`yield`、`Promise`
 - [x] 字段 tag 与装饰器
 - [x] 生成 AST
-- [ ] 单元测试
+- [x] 单元测试（`compiler/parser/parser_test.go`）
 
 **验收**：能解析 hello world、枚举/switch、类/接口、泛型、语法糖并打印 AST
 
@@ -77,7 +77,7 @@
 - [x] 支持整数、浮点、布尔、字符、字符串、枚举运算
 - [x] 引用类型布局（引用计数头）与分配/释放
 - [x] 容器基础支持（`array`、`vector`、`map`、`set`、`optional`）
-- [ ] 控制流（`if`、循环、`switch`、`break`/`continue`/`out`、`defer` 清理路径）
+- [x] 控制流（`if`、循环、`switch`、`break`/`continue`/`out`、`defer` 清理路径）
 - [x] 函数调用、重载、类方法/虚派发/接口动态派发、构造/析构
 - [x] 异常运行时接入（`try`/`catch`/`finally`/`throw`）
 - [x] 链接生成单一独立可执行文件（静态并入运行时与用到的标准库，类似 Go 的 `go build` 产物，无额外运行时/动态库依赖）

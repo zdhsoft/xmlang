@@ -300,6 +300,7 @@ type Info struct {
 	AllFuncs   []*FuncInfo
 	Diag       *diag.List
 	TypeIDNext int64
+	Features   map[string]bool
 }
 
 func newInfo(list *diag.List) *Info {

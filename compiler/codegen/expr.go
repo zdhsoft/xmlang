@@ -390,15 +390,15 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 					}
 				}
 				obj, ot := g.expr(x.X)
-				if ot != nil && ot.Kind == types.KindPointer && ot.Elem != nil {
-					// obj is already the pointer value
-				} else if ot != nil && ot.Kind == types.KindOptional && ot.Elem != nil {
+				isPtr := ot != nil && ot.Kind == types.KindPointer
+				if ot != nil && ot.Kind == types.KindOptional && ot.Elem != nil {
 					data := c.temp()
 					c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", obj, ")"))
 					inner := c.temp()
 					c.emit(xm.StringCat("  ", inner, " = load ptr, ptr ", data))
 					g.dropRef(obj)
 					obj = inner
+					ot = ot.Elem
 				}
 				td := sym.Field.Owner
 				if td == nil {
@@ -407,8 +407,9 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 				off := g.fieldOffset(td, sym.Field)
 				fp := c.temp()
 				c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
-				// owned=true means obj should be released after store; caller handles via dropRef.
-				g.dropRef(obj)
+				if !isPtr {
+					g.dropRef(obj)
+				}
 				return fp, sym.Field.Type, false
 			}
 		}
@@ -420,17 +421,18 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 		}
 		base, bt := g.expr(x.X)
 		idx, _ := g.expr(x.Index)
-		idx64 := g.toI64(idx, g.typeOf(x.Index))
 		if bt != nil && bt.Kind == types.KindPointer && bt.Elem != nil {
 			bt = bt.Elem
 		}
 		switch {
 		case bt != nil && bt.Kind == types.KindArray:
+			idx64 := g.toI64(idx, g.typeOf(x.Index))
 			slotPtr := c.temp()
 			c.emit(xm.StringCat("  ", slotPtr, " = call ptr @xm_array_get(ptr ", base, ", i64 ", idx64, ")"))
 			// Note: array elements live in runtime memory; no owner release here.
 			return slotPtr, xt.Elem, false
 		case bt != nil && bt.Kind == types.KindVector:
+			idx64 := g.toI64(idx, g.typeOf(x.Index))
 			slotPtr := c.temp()
 			c.emit(xm.StringCat("  ", slotPtr, " = call ptr @xm_vec_get(ptr ", base, ", i64 ", idx64, ")"))
 			return slotPtr, xt.Elem, false
@@ -438,7 +440,35 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 			key := g.asKeyValue(x.Index, idx, bt.Key)
 			slotPtr := c.temp()
 			c.emit(xm.StringCat("  ", slotPtr, " = call ptr @xm_map_get_ptr(ptr ", base, ", ptr ", key, ")"))
-			return slotPtr, xt.Val, false
+			// `m[k] = v` must insert a new entry when k is absent; otherwise
+			// indexing yields a null slot and the store would segfault.
+			resSlot := c.temp()
+			c.emit(xm.StringCat("  ", resSlot, " = alloca ptr"))
+			c.emit(xm.StringCat("  store ptr ", slotPtr, ", ptr ", resSlot))
+			isNull := c.temp()
+			c.emit(xm.StringCat("  ", isNull, " = icmp eq ptr ", slotPtr, ", null"))
+			okL := c.label("map_lv_ok")
+			insL := c.label("map_lv_ins")
+			c.emit(xm.StringCat("  br i1 ", isNull, ", label %", insL, ", label %", okL))
+			c.emit(xm.StringCat(insL, ":"))
+			c.terminated = false
+			vlt := g.llType(xt.Val)
+			if vlt == "void" {
+				vlt = "ptr"
+			}
+			zeroSlot := c.temp()
+			c.emit(xm.StringCat("  ", zeroSlot, " = alloca ", vlt))
+			c.emit(xm.StringCat("  store ", vlt, " ", zeroLL(vlt), ", ptr ", zeroSlot))
+			c.emit(xm.StringCat("  call void @xm_map_insert(ptr ", base, ", ptr ", key, ", ptr ", zeroSlot, ")"))
+			newPtr := c.temp()
+			c.emit(xm.StringCat("  ", newPtr, " = call ptr @xm_map_get_ptr(ptr ", base, ", ptr ", key, ")"))
+			c.emit(xm.StringCat("  store ptr ", newPtr, ", ptr ", resSlot))
+			c.emit(xm.StringCat("  br label %", okL))
+			c.emit(xm.StringCat(okL, ":"))
+			c.terminated = false
+			finalPtr := c.temp()
+			c.emit(xm.StringCat("  ", finalPtr, " = load ptr, ptr ", resSlot))
+			return finalPtr, xt.Val, false
 		}
 		_ = bt
 	case *ast.UnaryExpr:
@@ -514,15 +544,28 @@ func (g *gen) emitUnary(x *ast.UnaryExpr) (string, *types.Type) {
 				return g.makeClosure(ref.Func, false, "", nil), g.typeOf(x)
 			}
 		}
-		// Address-of value: materialize a copy on heap.
+		// Address-of: return the variable/field storage address.
+		if addr, at, _ := g.lvalue(x.X); addr != "" {
+			if isRefType(at) {
+				// Reference types live on the heap; &x yields the heap object pointer.
+				v := c.temp()
+				c.emit(xm.StringCat("  ", v, " = load ptr, ptr ", addr))
+				return v, types.Pointer(at)
+			}
+			return addr, types.Pointer(at)
+		}
 		v, vt := g.expr(x.X)
 		box := g.boxValue(v, vt)
 		return box, g.typeOf(x)
 	case "*":
-		ptr, pt := g.expr(x.X)
+		ptr, _ := g.expr(x.X)
 		elemT := g.typeOf(x)
+		if isRefType(elemT) {
+			// The pointer directly addresses a heap object; return an owned handle.
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", ptr, ")"))
+			return ptr, elemT
+		}
 		val := g.loadFromAddr(ptr, elemT)
-		g.dropTmp(ptr, pt)
 		return val, elemT
 	case "++", "--":
 		return g.emitUpdate(&ast.UpdateExpr{Op: x.Op, X: x.X, Postfix: false})
@@ -798,7 +841,6 @@ func (g *gen) emitCoalesce(x *ast.BinaryExpr) (string, *types.Type) {
 	}
 	c.emit(xm.StringCat("  ", slot, " = alloca ", ltLL))
 	var hasSlot string
-	c.emit(xm.StringCat("  ", slot, " := 0"))
 	c.emit(xm.StringCat("  store ", ltLL, " ", zeroLL(ltLL), ", ptr ", slot))
 	hasSlot = c.temp()
 	c.emit(xm.StringCat("  ", hasSlot, " = alloca i1"))
@@ -1352,6 +1394,23 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 	if dst.Kind == types.KindString && src.Kind != types.KindString && src.Kind != types.KindUnknown {
 		return g.toStringValue(val, src)
 	}
+	// nil -> optional<T>: construct an empty optional.
+	if src.Kind == types.KindNil && dst.Kind == types.KindOptional {
+		elem := dst.Elem
+		sz := int64(8)
+		ref := int64(0)
+		if elem != nil {
+			if isRefType(elem) {
+				ref = 1
+			} else if s := typeSize(elem); s > 0 {
+				sz = s
+			}
+		}
+		r := g.curFn.temp()
+		c := g.curFn
+		c.emit(xm.StringCat("  ", r, " = call ptr @xm_opt_new(i64 ", xm.I(sz), ", i64 ", xm.I(ref), ", ptr null)"))
+		return r
+	}
 	// scalar -> optional wrap.
 	if dst.Kind == types.KindOptional {
 		return g.wrapOptional(val, src, dst)
@@ -1870,6 +1929,7 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 					}
 				}
 				obj, ot := g.expr(x.X)
+				isPtr := ot != nil && ot.Kind == types.KindPointer
 				if ot != nil && ot.Kind == types.KindOptional && ot.Elem != nil {
 					data := c.temp()
 					c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", obj, ")"))
@@ -1911,7 +1971,9 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 					c.emit(xm.StringCat("  br label %", endL))
 					c.emit(xm.StringCat(endL, ":"))
 					c.terminated = false
-					g.dropRef(obj)
+					if !isPtr {
+						g.dropRef(obj)
+					}
 					r := c.temp()
 					c.emit(xm.StringCat("  ", r, " = load ", lt, ", ptr ", slot))
 					return r, resT
@@ -1924,7 +1986,9 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 				fp := c.temp()
 				c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
 				v := g.loadFromAddr(fp, sym.Field.Type)
-				g.dropRef(obj)
+				if !isPtr {
+					g.dropRef(obj)
+				}
 				return v, sym.Field.Type
 			}
 		case checker.SymFunc, checker.SymMethod:
@@ -2060,10 +2124,11 @@ func (g *gen) emitIndex(x *ast.IndexExpr) (string, *types.Type) {
 		// Use a null-check to raise fatal instead of segfault.
 		isNull := c.temp()
 		c.emit(xm.StringCat("  ", isNull, " = icmp eq ptr ", p, ", null"))
+		missL := c.label("map_missing")
 		okL := c.label("map_ok")
-		c.emit(xm.StringCat("  br i1 ", isNull, ", label %map_missing, label %", okL))
-		c.emit("map_missing:")
-		c.emit("  call void @xm_fatal(ptr @.str_map_missing)")
+		c.emit(xm.StringCat("  br i1 ", isNull, ", label %", missL, ", label %", okL))
+		c.emit(xm.StringCat(missL, ":"))
+		c.emit(xm.StringCat("  call void @xm_fatal(ptr ", g.stringGlobal("map key not found"), ")"))
 		c.emit("  unreachable")
 		c.emit(xm.StringCat(okL, ":"))
 		c.terminated = false
@@ -2094,7 +2159,12 @@ func (g *gen) asKeyValue(e ast.Expr, val string, keyT *types.Type) string {
 	}
 	switch keyT.Kind {
 	case types.KindString, types.KindDecimal:
-		return val
+		// Runtime key_cmp for reference key kinds reads a pointer slot, so the
+		// lookup/insert key must be the address of a slot holding the pointer.
+		slot := c.temp()
+		c.emit(xm.StringCat("  ", slot, " = alloca ptr"))
+		c.emit(xm.StringCat("  store ptr ", val, ", ptr ", slot))
+		return slot
 	case types.KindBool:
 		r := c.temp()
 		c.emit(xm.StringCat("  ", r, " = zext i1 ", val, " to i64"))
@@ -2194,6 +2264,10 @@ func (g *gen) emitSeqLiteral(x *ast.InitListExpr, target *types.Type) (string, *
 		container = c.temp()
 		c.emit(xm.StringCat("  ", container, " = call ptr @xm_vec_new(i64 ", xm.I(elemSizeOf(elemT)), ", i64 ", xm.I(boolInt(isRefType(elemT))), ")"))
 		for _, el := range x.Elems {
+			if el.Spread {
+				g.spreadIntoSeq(container, types.KindVector, elemT, el.Value)
+				continue
+			}
 			v, vt := g.expr(el.Value)
 			v = g.convert(v, vt, elemT, el.Value)
 			g.pushInto(container, elemT, v, el.Value)
@@ -2201,7 +2275,7 @@ func (g *gen) emitSeqLiteral(x *ast.InitListExpr, target *types.Type) (string, *
 		if target.Kind == types.KindSet {
 			// Sets are stored in a runtime set; convert vector into set for API parity.
 			sc := c.temp()
-			c.emit(xm.StringCat("  ", sc, " = call ptr @xm_set_new(i64 ", xm.I(elemSizeOf(elemT)), ", i64 ", xm.I(boolInt(isRefType(elemT))), ", i64 ", xm.I(g.keyKind(elemT)), ")"))
+			c.emit(xm.StringCat("  ", sc, " = call ptr @xm_set_new(i64 ", xm.I(keySlotSize(elemT)), ", i64 ", xm.I(boolInt(isRefType(elemT))), ", i64 ", xm.I(g.keyKind(elemT)), ")"))
 			// Copy elements from the temporary vector into the set.
 			loopL := c.label("set_init_loop")
 			endL := c.label("set_init_end")
@@ -2221,7 +2295,8 @@ func (g *gen) emitSeqLiteral(x *ast.InitListExpr, target *types.Type) (string, *
 			c.terminated = false
 			p := c.temp()
 			c.emit(xm.StringCat("  ", p, " = call ptr @xm_vec_get(ptr ", container, ", i64 ", iv, ")"))
-			c.emit(xm.StringCat("  call void @xm_set_insert(ptr ", sc, ", ptr ", p, ")"))
+			kp := g.storeRuntimeAs(p, elemT)
+			c.emit(xm.StringCat("  call void @xm_set_insert(ptr ", sc, ", ptr ", kp, ")"))
 			nx := c.temp()
 			c.emit(xm.StringCat("  ", nx, " = add i64 ", iv, ", 1"))
 			c.emit(xm.StringCat("  store i64 ", nx, ", ptr ", idxSlot))
@@ -2830,6 +2905,14 @@ func (g *gen) emitMethodCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.
 	if recvT != nil && recvT.Kind == types.KindPointer && recvT.Elem != nil {
 		recvT = recvT.Elem
 	}
+	recvWasPtr := false
+	if ci.RecvExpr != nil {
+		if rt := g.typeOf(ci.RecvExpr); rt != nil && rt.Kind == types.KindPointer {
+			recvWasPtr = true
+		}
+	} else if ci.RecvType != nil && ci.RecvType.Kind == types.KindPointer {
+		recvWasPtr = true
+	}
 	if m == nil {
 		// Dynamic method call on unknown receiver.
 		if len(x.Args) == 0 {
@@ -2849,7 +2932,12 @@ func (g *gen) emitMethodCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.
 	if recv != "" {
 		args = append(args, recv)
 		argDrops = append(argDrops, recv)
-		argDropTypes = append(argDropTypes, recvT)
+		if recvWasPtr {
+			// Pointer receivers are borrowed; never release the pointee.
+			argDropTypes = append(argDropTypes, nil)
+		} else {
+			argDropTypes = append(argDropTypes, recvT)
+		}
 	}
 	if m != nil && m.Variadic {
 		fixed := len(m.Params) - 1
@@ -3179,11 +3267,19 @@ func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checke
 		// Handle implicit ctor: initialize fields from ctor signature defaults if any.
 		return obj, td.Sem
 	}
+	// Braced construction `Type{...}` stores its arguments in x.Init.Elems.
+	args := x.Args
+	if x.Init != nil && len(x.Init.Elems) > 0 {
+		args = make([]ast.CallArg, 0, len(x.Init.Elems))
+		for _, el := range x.Init.Elems {
+			args = append(args, ast.CallArg{Value: el.Value})
+		}
+	}
 	// Build args.
 	parts := []string{"ptr " + obj}
 	var dropVals []string
 	var dropTypes []*types.Type
-	for i, a := range x.Args {
+	for i, a := range args {
 		v, vt := g.expr(a.Value)
 		lt := g.llType(vt)
 		var pt *types.Type
@@ -3200,7 +3296,7 @@ func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checke
 		dropTypes = append(dropTypes, pt)
 	}
 	// Default parameter values missing.
-	for i := len(x.Args); i < len(ctor.Params); i++ {
+	for i := len(args); i < len(ctor.Params); i++ {
 		pt := ctor.Params[i].Type
 		lt := g.llType(pt)
 		if lt == "void" {
@@ -3343,26 +3439,26 @@ func (g *gen) emitBuiltinCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 	if strings.HasPrefix(name, "method:") {
 		return g.emitBuiltinMethod(x, ci, strings.TrimPrefix(name, "method:"), resT)
 	}
-		switch name {
-		case "is":
-			var recv ast.Expr
-			if ci.RecvExpr != nil {
-				recv = ci.RecvExpr
-			} else if me, ok := x.Fun.(*ast.MemberExpr); ok {
-				recv = me.X
-			}
-			v, rt := g.expr(recv)
-			return g.emitIsCheck(v, rt, ci.Target, x)
-		case "as":
-			var recv ast.Expr
-			if ci.RecvExpr != nil {
-				recv = ci.RecvExpr
-			} else if me, ok := x.Fun.(*ast.MemberExpr); ok {
-				recv = me.X
-			}
-			v, rt := g.expr(recv)
-			return g.emitAsCheck(v, rt, ci.Target, x)
+	switch name {
+	case "is":
+		var recv ast.Expr
+		if ci.RecvExpr != nil {
+			recv = ci.RecvExpr
+		} else if me, ok := x.Fun.(*ast.MemberExpr); ok {
+			recv = me.X
 		}
+		v, rt := g.expr(recv)
+		return g.emitIsCheck(v, rt, ci.Target, x)
+	case "as":
+		var recv ast.Expr
+		if ci.RecvExpr != nil {
+			recv = ci.RecvExpr
+		} else if me, ok := x.Fun.(*ast.MemberExpr); ok {
+			recv = me.X
+		}
+		v, rt := g.expr(recv)
+		return g.emitAsCheck(v, rt, ci.Target, x)
+	}
 	return g.emitBuiltinFunc(x, name, resT)
 }
 
@@ -3449,6 +3545,17 @@ func (g *gen) emitBuiltinFunc(x *ast.CallExpr, name string, resT *types.Type) (s
 func (g *gen) emitBuiltinFuncByName(x *ast.CallExpr, name string, resT *types.Type) (string, *types.Type) {
 	c := g.curFn
 	switch name {
+	case "feature":
+		on := false
+		if len(x.Args) == 1 {
+			if lit, ok := x.Args[0].Value.(*ast.StringLit); ok && g.info != nil && g.info.Features[lit.Value] {
+				on = true
+			}
+		}
+		if on {
+			return "1", types.Bool
+		}
+		return "0", types.Bool
 	case "sizeof":
 		if len(x.Args) > 0 {
 			t := g.typeOf(x.Args[0].Value)
@@ -4171,6 +4278,44 @@ func (g *gen) emitMapMethod(x *ast.CallExpr, recv string, rt *types.Type, name s
 	return zeroLL(g.llType(resT)), resT
 }
 
+// storeRuntimeAs rebinds ptr to a temporary slot holding the element stored at
+// a runtime container slot of type t, widening integer elements to i64 to match
+// the set/map key representation.
+func (g *gen) storeRuntimeAs(ptr string, t *types.Type) string {
+	c := g.curFn
+	if t == nil {
+		return ptr
+	}
+	slot := c.temp()
+	switch {
+	case isRefType(t):
+		lt := "ptr"
+		c.emit(xm.StringCat("  ", slot, " = alloca ", lt))
+		v := c.temp()
+		c.emit(xm.StringCat("  ", v, " = load ptr, ptr ", ptr))
+		c.emit(xm.StringCat("  store ptr ", v, ", ptr ", slot))
+	case t.Kind == types.KindF64:
+		c.emit(xm.StringCat("  ", slot, " = alloca double"))
+		v := c.temp()
+		c.emit(xm.StringCat("  ", v, " = load double, ptr ", ptr))
+		c.emit(xm.StringCat("  store double ", v, ", ptr ", slot))
+	default:
+		c.emit(xm.StringCat("  ", slot, " = alloca i64"))
+		lt := g.llType(t)
+		if lt == "i1" || lt == "i8" || lt == "i16" || lt == "i32" || lt == "i64" {
+			raw := c.temp()
+			c.emit(xm.StringCat("  ", raw, " = load ", lt, ", ptr ", ptr))
+			z := g.extendTo64(raw, t, t.Kind == types.KindInt)
+			c.emit(xm.StringCat("  store i64 ", z, ", ptr ", slot))
+		} else {
+			v := c.temp()
+			c.emit(xm.StringCat("  ", v, " = load ", lt, ", ptr ", ptr))
+			c.emit(xm.StringCat("  store ", lt, " ", v, ", ptr ", slot))
+		}
+	}
+	return slot
+}
+
 func (g *gen) mapKeyPtr(keyT *types.Type, kv string) string {
 	c := g.curFn
 	switch {
@@ -4406,8 +4551,15 @@ func (g *gen) buildVariadic(args []ast.CallArg) string {
 }
 
 func (g *gen) spreadIntoVector(vec string, e ast.Expr) {
+	g.spreadIntoSeq(vec, types.KindVector, types.Unknown, e)
+}
+
+// spreadIntoSeq appends elements of a vector/array (or an unknown value) into
+// a target vector container, converting each element to targetElemT.
+func (g *gen) spreadIntoSeq(vec string, targetKind types.Kind, targetElemT *types.Type, e ast.Expr) {
 	c := g.curFn
 	sv, st := g.expr(e)
+	_ = targetKind
 	if st == nil || (st.Kind != types.KindVector && st.Kind != types.KindArray) {
 		box := g.boxValue(sv, st)
 		slot := c.temp()
@@ -4420,9 +4572,13 @@ func (g *gen) spreadIntoVector(vec string, e ast.Expr) {
 		}
 		return
 	}
-	elemT := st.Elem
-	if elemT == nil {
-		elemT = types.Unknown
+	srcElemT := st.Elem
+	if srcElemT == nil {
+		srcElemT = types.Unknown
+	}
+	dstElemT := targetElemT
+	if dstElemT == nil || dstElemT.Kind == types.KindUnknown {
+		dstElemT = srcElemT
 	}
 	idxSlot := g.allocI64(c, 0)
 	lenv := c.temp()
@@ -4450,16 +4606,9 @@ func (g *gen) spreadIntoVector(vec string, e ast.Expr) {
 	} else {
 		c.emit(xm.StringCat("  ", p, " = call ptr @xm_vec_get(ptr ", sv, ", i64 ", iv, ")"))
 	}
-	ev := g.loadFromAddr(p, elemT)
-	box := g.boxValue(ev, elemT)
-	slot := c.temp()
-	c.emit(xm.StringCat("  ", slot, " = alloca ptr"))
-	c.emit(xm.StringCat("  store ptr ", box, ", ptr ", slot))
-	c.emit(xm.StringCat("  call void @xm_vec_push(ptr ", vec, ", ptr ", slot, ")"))
-	g.dropRef(box)
-	if box != ev && isRefType(elemT) {
-		g.dropRef(ev)
-	}
+	ev := g.loadFromAddr(p, srcElemT)
+	ev = g.convert(ev, srcElemT, dstElemT, e)
+	g.pushInto(vec, dstElemT, ev, e)
 	nx := c.temp()
 	c.emit(xm.StringCat("  ", nx, " = add i64 ", iv, ", 1"))
 	c.emit(xm.StringCat("  store i64 ", nx, ", ptr ", idxSlot))

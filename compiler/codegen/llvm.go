@@ -145,7 +145,7 @@ func isRefType(t *types.Type) bool {
 		return false
 	}
 	switch t.Kind {
-	case types.KindString, types.KindDecimal, types.KindPointer, types.KindVector,
+	case types.KindString, types.KindDecimal, types.KindVector,
 		types.KindArray, types.KindMap, types.KindSet, types.KindOptional,
 		types.KindUnknown, types.KindStruct, types.KindClass, types.KindInterface,
 		types.KindFunc, types.KindPromise, types.KindTuple, types.KindRange, types.KindType:
@@ -238,6 +238,7 @@ func (g *gen) llFieldType(t *types.Type) string {
 func (g *gen) emitRuntimeDecls() {
 	decls := []string{
 		"declare ptr @xm_alloc(i64, ptr)",
+		"declare void @xm_fatal(ptr)",
 		"declare void @xm_retain(ptr)",
 		"declare void @xm_release(ptr)",
 		"declare ptr @xm_str_new(ptr, i64)",
@@ -335,6 +336,9 @@ func (g *gen) emitRuntimeDecls() {
 		"declare ptr @xm_box_to_string_public(ptr)",
 		"declare i64 @xm_box_type_id(ptr)",
 		"declare i64 @xm_box_is(ptr, i64)",
+		"declare ptr @xm_box_as_i64(ptr, i64)",
+		"declare ptr @xm_box_as_f64(ptr, i64)",
+		"declare ptr @xm_box_as_ref(ptr, i64)",
 		"declare i64 @xm_box_get_i64(ptr, i64)",
 		"declare double @xm_box_get_f64(ptr, i64)",
 		"declare ptr @xm_box_get_ref(ptr, i64)",
@@ -736,7 +740,7 @@ func (g *gen) emitFDecls() {
 		if fn.Result == nil {
 			ret = "void"
 		}
-			if !(fn.Decl.Extern || fn.IsForward || fn.Decl.Body == nil) {
+		if !(fn.Decl.Extern || fn.IsForward || fn.Decl.Body == nil) {
 			continue
 		}
 		b.WriteString(xm.StringCat("declare ", ret, " @", name, "(", params, ")\n"))
@@ -919,7 +923,7 @@ func (g *gen) emitLambda(l *ast.LambdaExpr) {
 		}
 	}
 	if l.Body != nil {
-		g.emitBlock(l.Body)
+		g.emitNonTargetBlock(l.Body)
 	}
 	if !c.terminated {
 		c.emit(g.defaultRet())

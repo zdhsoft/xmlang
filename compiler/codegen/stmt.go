@@ -22,11 +22,26 @@ type fnCtx struct {
 	params map[string]*slot
 	this   string
 	// block/loop targets
-	breakTo    []string
 	continueTo []string
-	endBlocks  []string
+	ctrl       []ctrlScope
 	terminated bool
 	dropped    map[string]bool
+}
+
+// ctrlScope records a control-flow target for break/out lowering.
+//
+//   - kind "block": an ordinary `{ ... }` (or labeled) block; break and out
+//     both exit it.
+//   - kind "loop": a loop; break exits it, continue uses continueTo.
+//   - kind "switch": a switch; break and out exit it.
+//   - kind "loop_body": the implicit body block of a loop; only out targets it
+//     (to skip the rest of the current iteration); break skips it so it hits
+//     the enclosing loop.
+type ctrlScope struct {
+	kind   string
+	label  string
+	breakL string
+	outL   string
 }
 
 type slot struct {
@@ -210,7 +225,7 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 		g.emitCtorPrologue(fn, c)
 	}
 	if fn.Decl != nil && fn.Decl.Body != nil {
-		g.emitBlock(fn.Decl.Body)
+		g.emitNonTargetBlock(fn.Decl.Body)
 	}
 	if !c.terminated {
 		c.emit(g.defaultRet())
@@ -399,10 +414,77 @@ func (g *gen) emitBlock(b *ast.BlockStmt) {
 	if b == nil {
 		return
 	}
+	g.emitBlockScoped(b, true)
+}
+
+// emitBlockScoped emits a block. explicit is true for a `{ ... }` written in
+// the source, which is a valid target for block-level break/out; it is false
+// for the implicit body of a function (whose exit is return, not break/out).
+func (g *gen) emitBlockScoped(b *ast.BlockStmt, explicit bool) {
+	if b == nil {
+		return
+	}
 	c := g.curFn
+	end := c.label("block_end")
 	if b.Label != "" {
-		end := c.label("label_end")
-		c.endBlocks = append(c.endBlocks, end)
+		end = c.label("label_end")
+	}
+	c.ctrl = append(c.ctrl, ctrlScope{kind: "block", label: b.Label, breakL: end, outL: end})
+	for _, s := range b.Stmts {
+		if c.terminated {
+			break
+		}
+		g.stmt(s)
+	}
+	if !c.terminated {
+		c.emit(xm.StringCat("  br label %", end))
+	}
+	c.emit(xm.StringCat(end, ":"))
+	c.ctrl = c.ctrl[:len(c.ctrl)-1]
+	c.terminated = false
+	_ = explicit
+}
+
+// emitNonTargetBlock emits a `{ ... }` that is not a target for block-level
+// break/out (if/else branches, try/catch/finally, function and lambda bodies).
+func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) {
+	if b == nil {
+		return
+	}
+	c := g.curFn
+	end := c.label("block_end")
+	for _, s := range b.Stmts {
+		if c.terminated {
+			break
+		}
+		g.stmt(s)
+	}
+	if !c.terminated {
+		c.emit(xm.StringCat("  br label %", end))
+	}
+	c.emit(xm.StringCat(end, ":"))
+	c.terminated = false
+}
+
+// emitBranchBody emits a branch body. The `{ ... }` braces of an if/else
+// branch are control-structure syntax, not an ordinary block: block-level
+// break/out inside them target the enclosing explicit block, loop or switch.
+func (g *gen) emitBranchBody(body ast.Stmt) {
+	if b, ok := body.(*ast.BlockStmt); ok {
+		g.emitNonTargetBlock(b)
+		return
+	}
+	g.stmt(body)
+}
+
+// emitLoopBody emits the body of a loop. Its implicit `{ ... }` is a target
+// for `out` (ending the current iteration) but never for `break`, which must
+// reach the enclosing loop.
+func (g *gen) emitLoopBody(body ast.Stmt) {
+	if b, ok := body.(*ast.BlockStmt); ok {
+		c := g.curFn
+		end := c.label("body_end")
+		c.ctrl = append(c.ctrl, ctrlScope{kind: "loop_body", outL: end})
 		for _, s := range b.Stmts {
 			if c.terminated {
 				break
@@ -413,16 +495,11 @@ func (g *gen) emitBlock(b *ast.BlockStmt) {
 			c.emit(xm.StringCat("  br label %", end))
 		}
 		c.emit(xm.StringCat(end, ":"))
-		c.endBlocks = c.endBlocks[:len(c.endBlocks)-1]
+		c.ctrl = c.ctrl[:len(c.ctrl)-1]
 		c.terminated = false
 		return
 	}
-	for _, s := range b.Stmts {
-		if c.terminated {
-			break
-		}
-		g.stmt(s)
-	}
+	g.stmt(body)
 }
 
 func (g *gen) stmt(s ast.Stmt) {
@@ -461,11 +538,7 @@ func (g *gen) stmt(s ast.Stmt) {
 			c.terminated = true
 		}
 	case *ast.OutStmt:
-		for i := len(c.endBlocks) - 1; i >= 0; i-- {
-			c.emit(xm.StringCat("  br label %", c.endBlocks[i]))
-			c.terminated = true
-			return
-		}
+		g.emitOut(st.Label)
 	case *ast.ReturnStmt:
 		g.retStmt(st)
 	case *ast.DeferStmt:
@@ -504,9 +577,42 @@ func (g *gen) dropTmp(val string, vt *types.Type) {
 
 func (g *gen) emitBreak(label string) {
 	c := g.curFn
-	if len(c.breakTo) > 0 {
-		c.emit(xm.StringCat("  br label %", c.breakTo[len(c.breakTo)-1]))
+	for i := len(c.ctrl) - 1; i >= 0; i-- {
+		sc := c.ctrl[i]
+		if label != "" {
+			if sc.label == label {
+				c.emit(xm.StringCat("  br label %", sc.breakL))
+				c.terminated = true
+				return
+			}
+			continue
+		}
+		switch sc.kind {
+		case "block", "loop", "switch":
+			c.emit(xm.StringCat("  br label %", sc.breakL))
+			c.terminated = true
+			return
+		case "loop_body":
+			continue
+		}
+	}
+}
+
+func (g *gen) emitOut(label string) {
+	c := g.curFn
+	for i := len(c.ctrl) - 1; i >= 0; i-- {
+		sc := c.ctrl[i]
+		if label != "" {
+			if sc.label == label {
+				c.emit(xm.StringCat("  br label %", sc.outL))
+				c.terminated = true
+				return
+			}
+			continue
+		}
+		c.emit(xm.StringCat("  br label %", sc.outL))
 		c.terminated = true
+		return
 	}
 }
 
@@ -525,6 +631,13 @@ func (g *gen) declStmt(d ast.Decl) {
 }
 
 func (g *gen) declLocalVar(d *ast.VarDecl) {
+	g.declLocalVarOpt(d, false)
+}
+
+// declLocalVarOpt declares a local variable. When deferOpt is true the
+// initializer is a raw optional<T> held for later unwrapping into the slot
+// (used by `if (auto x = opt)`); no conversion is applied yet.
+func (g *gen) declLocalVarOpt(d *ast.VarDecl, deferOpt bool) {
 	if d == nil {
 		return
 	}
@@ -542,6 +655,11 @@ func (g *gen) declLocalVar(d *ast.VarDecl) {
 	if lt == "void" {
 		lt = "ptr"
 	}
+	if deferOpt {
+		// Temporarily holds the raw optional pointer until the then-branch
+		// unwraps it into the value type.
+		lt = "ptr"
+	}
 	ptr := c.temp()
 	c.emit(xm.StringCat("  ", ptr, " = alloca ", lt))
 	s := &slot{name: d.Name, ptr: ptr, t: t}
@@ -552,11 +670,49 @@ func (g *gen) declLocalVar(d *ast.VarDecl) {
 	// Track by name too, in case checker's VarInfo identity differs for redeclared loop vars.
 	if d.Init != nil {
 		val, vt := g.expr(d.Init)
+		if deferOpt {
+			c.emit(xm.StringCat("  store ptr ", val, ", ptr ", ptr))
+			return
+		}
 		val = g.convert(val, vt, t, d.Init)
+		if isRefType(t) {
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
+		}
 		c.emit(xm.StringCat("  store ", lt, " ", val, ", ptr ", ptr))
+	} else if def, ok := g.defaultContainer(t); ok {
+		c.emit(xm.StringCat("  store ", lt, " ", def, ", ptr ", ptr))
 	} else {
 		c.emit(xm.StringCat("  store ", lt, " ", zeroLL(lt), ", ptr ", ptr))
 	}
+}
+
+// defaultContainer constructs an empty container for a default-initialized
+// local variable (`vector<T> v;`, `map<K,V> m;`, `set<T> s;`), matching the
+// language spec: declared-but-uninitialized containers are empty, not null.
+func (g *gen) defaultContainer(t *types.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	c := g.curFn
+	switch t.Kind {
+	case types.KindVector:
+		elem := t.Elem
+		v := c.temp()
+		c.emit(xm.StringCat("  ", v, " = call ptr @xm_vec_new(i64 ", xm.I(elemSizeOf(elem)), ", i64 ", xm.I(boolInt(isRefType(elem))), ")"))
+		return v, true
+	case types.KindMap:
+		keyT := t.Key
+		valT := t.Elem
+		m := c.temp()
+		c.emit(xm.StringCat("  ", m, " = call ptr @xm_map_new(i64 ", xm.I(keySlotSize(keyT)), ", i64 ", xm.I(elemSizeOf(valT)), ", i64 ", xm.I(g.keyKind(keyT)), ", i64 ", xm.I(boolInt(isRefType(keyT))), ", i64 ", xm.I(boolInt(isRefType(valT))), ")"))
+		return m, true
+	case types.KindSet:
+		elem := t.Elem
+		s := c.temp()
+		c.emit(xm.StringCat("  ", s, " = call ptr @xm_set_new(i64 ", xm.I(keySlotSize(elem)), ", i64 ", xm.I(boolInt(isRefType(elem))), ", i64 ", xm.I(g.keyKind(elem)), ")"))
+		return s, true
+	}
+	return "", false
 }
 
 func (g *gen) lookupSlot(name string) *slot {
@@ -663,23 +819,31 @@ func (g *gen) dropRef(val string) {
 
 func (g *gen) ifStmt(s *ast.IfStmt) {
 	c := g.curFn
+	var optRaw string
 	if s.Init != nil {
-		g.declLocalVar(s.Init)
+		vi := g.info.Vars[s.Init]
+		wrap := vi != nil && vi.ImplicitThis
+		g.declLocalVarOpt(s.Init, wrap)
+		if wrap {
+			// Optional unwrap: `if (auto x = opt)`. The condition variable slot
+			// holds the unwrapped value, so keep the raw optional separately.
+			optRaw = c.temp()
+			c.emit(xm.StringCat("  ", optRaw, " = alloca ptr"))
+			rawv := c.temp()
+			c.emit(xm.StringCat("  ", rawv, " = load ptr, ptr ", g.lookupSlot(s.Init.Name).ptr))
+			c.emit(xm.StringCat("  store ptr ", rawv, ", ptr ", optRaw))
+		}
 	}
 	var condv string
 	if s.Init != nil && s.Init.Init == s.Cond && s.Cond != nil {
-		// Condition uses the freshly declared variable.
 		sl := g.lookupSlot(s.Init.Name)
-		vi := g.info.Vars[s.Init]
-		if vi != nil && vi.ImplicitThis {
-			// Optional unwrap: `if (auto x = opt)`.
-			optv := c.temp()
-			c.emit(xm.StringCat("  ", optv, " = load ptr, ptr ", sl.ptr))
+		if optRaw != "" {
+			rawv := c.temp()
+			c.emit(xm.StringCat("  ", rawv, " = load ptr, ptr ", optRaw))
 			has := c.temp()
-			c.emit(xm.StringCat("  ", has, " = call i64 @xm_opt_has(ptr ", optv, ")"))
+			c.emit(xm.StringCat("  ", has, " = call i64 @xm_opt_has(ptr ", rawv, ")"))
 			condv = c.temp()
 			c.emit(xm.StringCat("  ", condv, " = icmp ne i64 ", has, ", 0"))
-			// Extract value and store into slot inside then branch.
 		} else {
 			condv = g.loadSlotCond(sl)
 		}
@@ -696,18 +860,19 @@ func (g *gen) ifStmt(s *ast.IfStmt) {
 	}
 	c.emit(xm.StringCat(thenL, ":"))
 	c.terminated = false
-	if s.Init != nil && s.Cond == s.Init.Init {
-		if vi := g.info.Vars[s.Init]; vi != nil && vi.ImplicitThis {
-			// unwrap optional into slot
+	if optRaw != "" {
+		if vi := g.info.Vars[s.Init]; vi != nil {
+			// Unwrap the optional held in optRaw into the condition variable slot.
 			sl := g.lookupSlot(s.Init.Name)
 			lt := g.llType(vi.Type)
 			raw := c.temp()
-			c.emit(xm.StringCat("  ", raw, " = load ptr, ptr ", sl.ptr))
+			c.emit(xm.StringCat("  ", raw, " = load ptr, ptr ", optRaw))
 			data := c.temp()
 			c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", raw, ")"))
 			if isRefType(vi.Type) {
 				u := c.temp()
 				c.emit(xm.StringCat("  ", u, " = load ptr, ptr ", data))
+				c.emit(xm.StringCat("  call void @xm_retain(ptr ", u, ")"))
 				c.emit(xm.StringCat("  store ptr ", u, ", ptr ", sl.ptr))
 			} else {
 				u := c.temp()
@@ -716,14 +881,14 @@ func (g *gen) ifStmt(s *ast.IfStmt) {
 			}
 		}
 	}
-	g.stmt(s.Then)
+	g.emitBranchBody(s.Then)
 	if !c.terminated {
 		c.emit(xm.StringCat("  br label %", endL))
 	}
 	if s.HasElse && s.Else != nil {
 		c.emit(xm.StringCat(elseL, ":"))
 		c.terminated = false
-		g.stmt(s.Else)
+		g.emitBranchBody(s.Else)
 		if !c.terminated {
 			c.emit(xm.StringCat("  br label %", endL))
 		}
@@ -766,15 +931,15 @@ func (g *gen) whileStmt(s *ast.WhileStmt) {
 	c.terminated = false
 	condv := g.cond(s.Cond)
 	c.emit(xm.StringCat("  br i1 ", condv, ", label %", bodyL, ", label %", endL))
-	c.breakTo = append(c.breakTo, endL)
+	c.ctrl = append(c.ctrl, ctrlScope{kind: "loop", breakL: endL})
 	c.continueTo = append(c.continueTo, condL)
 	c.emit(xm.StringCat(bodyL, ":"))
 	c.terminated = false
-	g.stmt(s.Body)
+	g.emitLoopBody(s.Body)
 	if !c.terminated {
 		c.emit(xm.StringCat("  br label %", condL))
 	}
-	c.breakTo = c.breakTo[:len(c.breakTo)-1]
+	c.ctrl = c.ctrl[:len(c.ctrl)-1]
 	c.continueTo = c.continueTo[:len(c.continueTo)-1]
 	c.emit(xm.StringCat(endL, ":"))
 	c.terminated = false
@@ -788,13 +953,13 @@ func (g *gen) doWhileStmt(s *ast.DoWhileStmt) {
 	c.emit(xm.StringCat("  br label %", bodyL))
 	c.emit(xm.StringCat(bodyL, ":"))
 	c.terminated = false
-	c.breakTo = append(c.breakTo, endL)
+	c.ctrl = append(c.ctrl, ctrlScope{kind: "loop", breakL: endL})
 	c.continueTo = append(c.continueTo, condL)
-	g.stmt(s.Body)
+	g.emitLoopBody(s.Body)
 	if !c.terminated {
 		c.emit(xm.StringCat("  br label %", condL))
 	}
-	c.breakTo = c.breakTo[:len(c.breakTo)-1]
+	c.ctrl = c.ctrl[:len(c.ctrl)-1]
 	c.continueTo = c.continueTo[:len(c.continueTo)-1]
 	c.emit(xm.StringCat(condL, ":"))
 	c.terminated = false
@@ -822,11 +987,11 @@ func (g *gen) forStmt(s *ast.ForStmt) {
 	} else {
 		c.emit(xm.StringCat("  br label %", bodyL))
 	}
-	c.breakTo = append(c.breakTo, endL)
+	c.ctrl = append(c.ctrl, ctrlScope{kind: "loop", breakL: endL})
 	c.continueTo = append(c.continueTo, stepL)
 	c.emit(xm.StringCat(bodyL, ":"))
 	c.terminated = false
-	g.stmt(s.Body)
+	g.emitLoopBody(s.Body)
 	if !c.terminated {
 		c.emit(xm.StringCat("  br label %", stepL))
 	}
@@ -837,7 +1002,7 @@ func (g *gen) forStmt(s *ast.ForStmt) {
 		g.dropTmp(val, vt)
 	}
 	c.emit(xm.StringCat("  br label %", condL))
-	c.breakTo = c.breakTo[:len(c.breakTo)-1]
+	c.ctrl = c.ctrl[:len(c.ctrl)-1]
 	c.continueTo = c.continueTo[:len(c.continueTo)-1]
 	c.emit(xm.StringCat(endL, ":"))
 	c.terminated = false
@@ -918,10 +1083,27 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 				c.emit(xm.StringCat("  ", vp, " = call ptr @xm_map_val_at(ptr ", iter, ", i64 ", idx, ")"))
 				g.storeFromRuntime(vp, valSlot, ri.ValType)
 			} else if declSlot != nil {
+				// `for (auto e : m)` binds an entry struct { key, value }.
 				kp := c.temp()
 				c.emit(xm.StringCat("  ", kp, " = call ptr @xm_map_key_at(ptr ", iter, ", i64 ", idx, ")"))
-				// Fallback: store key directly.
-				g.storeFromRuntime(kp, declSlot, ri.KeyType)
+				vp := c.temp()
+				c.emit(xm.StringCat("  ", vp, " = call ptr @xm_map_val_at(ptr ", iter, ", i64 ", idx, ")"))
+				td := typeDefOfType(declSlot.t)
+				if td != nil && len(td.AllFields) >= 2 {
+					obj := c.temp()
+					c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr null)"))
+					kf := td.AllFields[0]
+					kfp := c.temp()
+					c.emit(xm.StringCat("  ", kfp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(g.fieldOffset(td, kf))))
+					g.storeFromRuntimeAs(kp, kfp, kf.Type)
+					vf := td.AllFields[1]
+					vfp := c.temp()
+					c.emit(xm.StringCat("  ", vfp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(g.fieldOffset(td, vf))))
+					g.storeFromRuntimeAs(vp, vfp, vf.Type)
+					c.emit(xm.StringCat("  store ptr ", obj, ", ptr ", declSlot.ptr))
+				} else {
+					g.storeFromRuntime(kp, declSlot, ri.KeyType)
+				}
 			}
 		}
 	case "string":
@@ -964,7 +1146,8 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 				if declSlot != nil {
 					idx := c.temp()
 					c.emit(xm.StringCat("  ", idx, " = load i64, ptr ", idxSlot.ptr))
-					c.emit(xm.StringCat("  store ", c.g.llType(declSlot.t), " ", idx, ", ptr ", declSlot.ptr))
+					cv := g.convertInt64To(idx, declSlot.t)
+					c.emit(xm.StringCat("  store ", c.g.llType(declSlot.t), " ", cv, ", ptr ", declSlot.ptr))
 				}
 			}
 		}
@@ -997,13 +1180,13 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 			c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", iter, ")"))
 			g.storeFromRuntime(data, declSlot, ri.Elem)
 		}
-		c.breakTo = append(c.breakTo, endL)
+		c.ctrl = append(c.ctrl, ctrlScope{kind: "loop", breakL: endL})
 		c.continueTo = append(c.continueTo, bodyL)
-		g.stmt(s.Body)
+		g.emitLoopBody(s.Body)
 		if !c.terminated {
 			c.emit(xm.StringCat("  br label %", endL))
 		}
-		c.breakTo = c.breakTo[:len(c.breakTo)-1]
+		c.ctrl = c.ctrl[:len(c.ctrl)-1]
 		c.continueTo = c.continueTo[:len(c.continueTo)-1]
 		c.emit(xm.StringCat(endL, ":"))
 		c.terminated = false
@@ -1069,14 +1252,14 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 				c.emit(xm.StringCat("  ", sel, " = select i1 ", cond, ", i64 ", vals[i], ", i64 ", v))
 				v = sel
 			}
-			c.emit(xm.StringCat("  store ", c.g.llType(declSlot.t), " ", v, ", ptr ", declSlot.ptr))
+			c.emit(xm.StringCat("  store ", c.g.llType(declSlot.t), " ", g.convertInt64To(v, declSlot.t), ", ptr ", declSlot.ptr))
 		}
 	} else {
 		body()
 	}
-	c.breakTo = append(c.breakTo, endL)
+	c.ctrl = append(c.ctrl, ctrlScope{kind: "loop", breakL: endL})
 	c.continueTo = append(c.continueTo, stepL)
-	g.stmt(s.Body)
+	g.emitLoopBody(s.Body)
 	if !c.terminated {
 		c.emit(xm.StringCat("  br label %", stepL))
 	}
@@ -1086,7 +1269,7 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 	c.emit(xm.StringCat("  ", next, " = add i64 ", cur, ", 1"))
 	c.emit(xm.StringCat("  store i64 ", next, ", ptr ", idxSlot.ptr))
 	c.emit(xm.StringCat("  br label %", condL))
-	c.breakTo = c.breakTo[:len(c.breakTo)-1]
+	c.ctrl = c.ctrl[:len(c.ctrl)-1]
 	c.continueTo = c.continueTo[:len(c.continueTo)-1]
 	c.emit(xm.StringCat(endL, ":"))
 	c.terminated = false
@@ -1160,6 +1343,34 @@ func (g *gen) storeFromRuntime(ptr string, sl *slot, t *types.Type) {
 	c.emit(xm.StringCat("  store ", lt, " ", v, ", ptr ", sl.ptr))
 }
 
+// storeFromRuntimeAs loads the value of type t from a runtime slot address and
+// stores it directly at destAddr keeping LLVM types consistent with the field.
+func (g *gen) storeFromRuntimeAs(ptr, destAddr string, t *types.Type) {
+	c := g.curFn
+	lt := g.llType(t)
+	if lt == "void" {
+		lt = "ptr"
+	}
+	if isRefType(t) {
+		v := c.temp()
+		c.emit(xm.StringCat("  ", v, " = load ptr, ptr ", ptr))
+		c.emit(xm.StringCat("  call void @xm_retain(ptr ", v, ")"))
+		c.emit(xm.StringCat("  store ptr ", v, ", ptr ", destAddr))
+		c.emit(xm.StringCat("  call void @xm_release(ptr ", v, ")"))
+		return
+	}
+	if lt == "i8" || lt == "i16" || lt == "i32" || lt == "i64" {
+		rv := c.temp()
+		c.emit(xm.StringCat("  ", rv, " = load i64, ptr ", ptr))
+		cv := g.convertInt64To(rv, t)
+		c.emit(xm.StringCat("  store ", lt, " ", cv, ", ptr ", destAddr))
+		return
+	}
+	v := c.temp()
+	c.emit(xm.StringCat("  ", v, " = load ", lt, ", ptr ", ptr))
+	c.emit(xm.StringCat("  store ", lt, " ", v, ", ptr ", destAddr))
+}
+
 func (g *gen) assignRangeElem(kind, iter, idx string, sl *slot, elemT *types.Type) {
 	c := g.curFn
 	lt := g.llType(elemT)
@@ -1220,7 +1431,10 @@ func (g *gen) switchStmt(s *ast.SwitchStmt) {
 			defaultL = caseLs[i]
 		}
 	}
-	// Dispatch: evaluate comparisons sequentially.
+	// Dispatch comparisons sequentially. The first comparison falls through
+	// from the value store; each subsequent comparison is entered via the
+	// false edge of the previous one. The last comparison's false edge goes
+	// directly to the default case (or the switch end label).
 	nextL := c.label("switch_next")
 	first := true
 	for i := range s.Cases {
@@ -1232,9 +1446,14 @@ func (g *gen) switchStmt(s *ast.SwitchStmt) {
 			c.emit(xm.StringCat(nextL, ":"))
 		}
 		first = false
-		nl := c.label("switch_next")
+		nl := defaultL
+		for j := i + 1; j < len(s.Cases); j++ {
+			if !s.Cases[j].Default {
+				nl = c.label("switch_next")
+				break
+			}
+		}
 		matched := "false"
-		condSlotVal := "false"
 		for _, ce := range cl.Exprs {
 			var cmpi string
 			if isStr {
@@ -1267,12 +1486,11 @@ func (g *gen) switchStmt(s *ast.SwitchStmt) {
 				matched = or
 			}
 		}
-		_ = condSlotVal
 		c.emit(xm.StringCat("  br i1 ", matched, ", label %", caseLs[i], ", label %", nl))
 		nextL = nl
 	}
 	c.emit(xm.StringCat("  br label %", defaultL))
-	c.breakTo = append(c.breakTo, endL)
+	c.ctrl = append(c.ctrl, ctrlScope{kind: "switch", breakL: endL, outL: endL})
 	for i := range s.Cases {
 		cl := &s.Cases[i]
 		c.emit(xm.StringCat(caseLs[i], ":"))
@@ -1287,7 +1505,7 @@ func (g *gen) switchStmt(s *ast.SwitchStmt) {
 			c.emit(xm.StringCat("  br label %", endL))
 		}
 	}
-	c.breakTo = c.breakTo[:len(c.breakTo)-1]
+	c.ctrl = c.ctrl[:len(c.ctrl)-1]
 	c.emit(xm.StringCat(endL, ":"))
 	c.terminated = false
 	if exprVal != "" && isRefType(exprT) {
@@ -1348,7 +1566,7 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 	c.emit(xm.StringCat("  br i1 ", matched, ", label %", catchL, ", label %", afterL))
 	c.emit(xm.StringCat(afterL, ":"))
 	c.terminated = false
-	g.emitBlock(s.Body)
+	g.emitNonTargetBlock(s.Body)
 	if !c.terminated {
 		c.emit("  call void @xm_try_leave()")
 		c.emit(xm.StringCat("  br label %", afterL, "_done"))
@@ -1382,7 +1600,7 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 					}
 				}
 			}
-			g.emitBlock(cc.Body)
+			g.emitNonTargetBlock(cc.Body)
 			break
 		}
 		ct := g.info.CatchTypes[cc]
@@ -1411,7 +1629,7 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 				}
 			}
 		}
-		g.emitBlock(cc.Body)
+		g.emitNonTargetBlock(cc.Body)
 		if !c.terminated {
 			c.emit(xm.StringCat("  br label %", afterL, "_done"))
 		}
@@ -1431,7 +1649,7 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 	c.emit(xm.StringCat(afterL, "_done:"))
 	c.terminated = false
 	if s.Finally != nil {
-		g.emitBlock(s.Finally)
+		g.emitNonTargetBlock(s.Finally)
 	}
 }
 

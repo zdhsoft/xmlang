@@ -448,6 +448,9 @@ func (p *Parser) parseDestructure(assign bool) *ast.DestructureStmt {
 	} else {
 		p.errorf(start.Pos.Line, start.Pos.Col, "expected '[' or '{' after auto")
 	}
+	if len(ds.Names) == 0 {
+		p.errorf(start.Pos.Line, start.Pos.Col, "destructuring pattern must name at least one variable")
+	}
 	p.expect(lexer.TokAssign)
 	ds.Value = p.parseExpr()
 	p.expect(lexer.TokSemicolon)
@@ -468,10 +471,10 @@ func (p *Parser) parseLocalVarDecl(decorators []ast.Decorator, constDecl bool) *
 			vd.Type = p.parseTypeRef()
 		}
 		if p.eat(lexer.TokAssign) {
-			vd.Init = p.parseExpr()
+			vd.Init = p.parseAssignInit()
 		} else if p.at(lexer.TokLBrace) {
 			vd.Init = p.parseInitList(nil)
-		} else {
+		} else if vd.Type == nil {
 			p.errorf(nt.Pos.Line, nt.Pos.Col, "variable %q requires an initializer", nt.Lit)
 		}
 		p.expect(lexer.TokSemicolon)
@@ -491,7 +494,7 @@ func (p *Parser) parseLocalVarDecl(decorators []ast.Decorator, constDecl bool) *
 	p.pos++
 	vd := &ast.VarDecl{Name: nt.Lit, Type: typ, Const: constDecl, Static: static, Decorators: decorators}
 	if p.eat(lexer.TokAssign) {
-		vd.Init = p.parseExpr()
+		vd.Init = p.parseAssignInit()
 	} else if p.at(lexer.TokLBrace) {
 		vd.Init = p.parseInitList(nil)
 	}
@@ -817,7 +820,12 @@ func (p *Parser) parseInitList(typ *ast.TypeRef) *ast.InitListExpr {
 		if p.eat(lexer.TokEllipsis) {
 			elem.Spread = true
 		}
-		elem.Value = p.parseExpr()
+		if p.at(lexer.TokLBrace) {
+			// Nested brace list, e.g. map literal entries `{{"a", 1}, {"b", 2}}`.
+			elem.Value = p.parseInitList(nil)
+		} else {
+			elem.Value = p.parseExpr()
+		}
 		il.Elems = append(il.Elems, elem)
 		if !p.eat(lexer.TokComma) {
 			break

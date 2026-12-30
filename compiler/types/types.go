@@ -130,8 +130,15 @@ var builtins = map[string]*Type{
 	"i8": I8, "i16": I16, "i32": I32, "i64": I64, "i128": I128,
 	"u8": U8, "u16": U16, "u32": U32, "u64": U64, "u128": U128,
 	"byte": Byte, "char": Char, "f64": F64, "string": String, "decimal": Decimal,
-	"int": I32, "uint": U32, "nil": Nil, "unknown": Unknown, "error": Error,
+	"nil": Nil, "unknown": Unknown, "error": Error,
 	"auto": Unknown,
+}
+
+// DeprecatedIntegerNames maps forbidden generic integer aliases to the
+// corresponding fixed-width type so callers can emit a diagnostic.
+var DeprecatedIntegerNames = map[string]*Type{
+	"int":  I32,
+	"uint": U32,
 }
 
 // Builtin looks up a built-in type name.

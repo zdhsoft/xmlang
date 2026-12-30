@@ -14,6 +14,17 @@ func (p *Parser) parseExpr() ast.Expr {
 	return p.parseAssign()
 }
 
+// parseAssignInit parses the initializer of a variable declaration. In
+// addition to ordinary expressions it accepts a brace initialization list
+// without an explicit type, e.g. `vector<i32> v = {1, 2, 3};` or
+// `array<i32, 4> a = {1, 2, 3, 4};`.
+func (p *Parser) parseAssignInit() ast.Expr {
+	if p.at(lexer.TokLBrace) {
+		return p.parseInitList(nil)
+	}
+	return p.parseExpr()
+}
+
 func (p *Parser) parseAssign() ast.Expr {
 	left := p.parseTernary()
 	k := p.tok().Kind
@@ -286,7 +297,8 @@ func isMemberWord(k lexer.Kind) bool {
 	switch k {
 	case lexer.TokType, lexer.TokMap, lexer.TokSet, lexer.TokStringType, lexer.TokBool,
 		lexer.TokErrorType, lexer.TokPromise, lexer.TokArray, lexer.TokVector, lexer.TokOptional, lexer.TokUnknown,
-		lexer.TokStruct, lexer.TokClass, lexer.TokInterface, lexer.TokEnum, lexer.TokDefault, lexer.TokFrom:
+		lexer.TokStruct, lexer.TokClass, lexer.TokInterface, lexer.TokEnum, lexer.TokDefault, lexer.TokFrom,
+		lexer.TokAs:
 		return true
 	}
 	return false
@@ -438,7 +450,7 @@ func (p *Parser) parsePrimary() ast.Expr {
 	case lexer.TokIdent:
 		// Generic function call: `f<T>(...)`, type construction `Box<i32>{...}`, or
 		// comparison `a < b`.
-		if p.peek(1).Kind == lexer.TokLt && p.typeArgStart() && p.identWithTypeArgs() {
+		if p.peek(1).Kind == lexer.TokLt && p.typeArgStartAt(p.pos+1) && p.identWithTypeArgs() {
 			p.pos++
 			args, _ := p.parseTypeArgs()
 			id := &ast.Ident{Name: t.Lit, TypeArgs: args, Base: ast.Base{Range: ast.Span{Start: t.Pos, End: p.tok().Pos}}}
@@ -488,15 +500,27 @@ func (p *Parser) parseTypeExpr() ast.Expr {
 }
 
 func (p *Parser) looksLikeReflectType() bool {
-	// A type is single identifier followed by ')' or '<...>' ')'.
+	// A type is a built-in type keyword, a single identifier followed by ')'
+	// or '<...>' ')', or a qualified name such as `std.Foo`. A lowercase
+	// identifier followed by ')' is ambiguous: `reflect(x)` is reflection on
+	// a value, while `reflect(Type)` is reflection on a type. The checker
+	// accepts the value form and resolves identifiers that name a type.
 	if p.at(lexer.TokIdent) {
 		next := p.peek(1).Kind
 		if next == lexer.TokRParen {
-			// Ambiguous: could be a variable; the checker resolves either way.
+			// Uppercase initial => type name; lowercase => value expression.
+			lit := p.tok().Lit
+			return len(lit) > 0 && lit[0] >= 'A' && lit[0] <= 'Z'
+		}
+		if next == lexer.TokLt {
 			return true
 		}
+		if next == lexer.TokDot || next == lexer.TokColonColon {
+			return true
+		}
+		return false
 	}
-	return false
+	return lexer.IsTypeKeyword(p.tok().Kind)
 }
 
 // identWithTypeArgs checks whether `name<...>` closes right before `(` or `{`
@@ -509,16 +533,16 @@ func (p *Parser) identWithTypeArgs() bool {
 	depth := 0
 	for i < len(p.toks) {
 		k := p.toks[i].Kind
-		if k == lexer.TokLt {
+		if k == lexer.TokShr {
+			depth -= 2
+		} else if k == lexer.TokLt {
 			depth++
 		} else if k == lexer.TokGt {
 			depth--
-		} else if k == lexer.TokShr {
-			depth -= 2
 		} else if k == lexer.TokSemicolon || k == lexer.TokRBrace || k == lexer.TokAssign {
 			return false
 		}
-		if depth <= 0 && k != lexer.TokShr {
+		if depth <= 0 {
 			if i+1 < len(p.toks) {
 				next := p.toks[i+1].Kind
 				return xm.IsIn(next, lexer.TokLParen, lexer.TokLBrace, lexer.TokDot, lexer.TokColonColon, lexer.TokQuestionDot)

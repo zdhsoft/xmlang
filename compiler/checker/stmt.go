@@ -18,6 +18,9 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 	case *ast.EmptyStmt:
 	case *ast.BlockStmt:
 		c.pushBlock(false)
+		if c.curBlock != nil {
+			c.curBlock.Breakable = true
+		}
 		for _, inner := range s.Stmts {
 			c.checkStmt(inner)
 		}
@@ -76,16 +79,24 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 	case *ast.SwitchStmt:
 		c.checkSwitch(s)
 	case *ast.BreakStmt:
-		if c.loop == 0 && c.switchL == 0 && c.blockDepth() == 0 && s.Label == "" {
-			c.diagAt(s, "break outside loop, switch or block")
+		if !c.hasBreakTarget(s.Label) {
+			if s.Label != "" {
+				c.diagAt(s, "break label %q not found", s.Label)
+			} else {
+				c.diagAt(s, "break outside loop, switch or block")
+			}
 		}
 	case *ast.ContinueStmt:
 		if c.loop == 0 {
 			c.diagAt(s, "continue outside loop")
 		}
 	case *ast.OutStmt:
-		if c.blockDepth() == 0 && s.Label == "" {
-			c.diagAt(s, "out outside block")
+		if !c.hasOutTarget(s.Label) {
+			if s.Label != "" {
+				c.diagAt(s, "out label %q not found", s.Label)
+			} else {
+				c.diagAt(s, "out outside block")
+			}
 		}
 	case *ast.ReturnStmt:
 		c.checkReturn(s)
@@ -112,6 +123,58 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 	case *ast.DestructureStmt:
 		c.checkDestructure(s)
 	}
+}
+
+// hasBreakTarget reports whether a `break` (or labeled `break label`) has a
+// valid enclosing target from the current point.
+func (c *Checker) hasBreakTarget(label string) bool {
+	if label != "" {
+		// `break label;` is syntax parsed for completeness, but the language
+		// spec states `break` never takes a label; only `out label;` does.
+		c.diagAt(nil, "break cannot take a label; use `out %s;` to exit a labeled block", label)
+		return true
+	}
+	if c.loop > 0 || c.switchL > 0 {
+		return true
+	}
+	for b := c.curBlock; b != nil; b = b.Parent {
+		if b == nil {
+			break
+		}
+		if b.Breakable || b.BreakOnly {
+			return true
+		}
+		if b.IsFunc {
+			break
+		}
+	}
+	return false
+}
+
+// hasOutTarget reports whether an `out` (or labeled `out label`) has a valid
+// enclosing block from the current point.
+func (c *Checker) hasOutTarget(label string) bool {
+	if label != "" {
+		for b := c.curBlock; b != nil; b = b.Parent {
+			if b.Label == label {
+				return true
+			}
+		}
+		return false
+	}
+	// Walk lexical scopes outward. The innermost scope is an explicit `{}`
+	// block (already pushed by checkStmt), so its Breakable flag is the
+	// nearest `out` target. Function and loop/switch implicit scopes are not
+	// out targets unless flagged Breakable.
+	for b := c.curBlock; b != nil; b = b.Parent {
+		if b.IsFunc {
+			break
+		}
+		if b.Breakable {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Checker) blockDepth() int {
@@ -159,6 +222,20 @@ func (c *Checker) checkLocalDecl(s *ast.DeclStmt) {
 	}
 }
 
+// checkValue checks an expression that is being assigned to a value of the
+// given type. Brace initialization lists receive the destination type as an
+// inference hint so that `vector<i32> v = {1, 2, 3}` and map literals resolve
+// to the declared container type.
+func (c *Checker) checkValue(node ast.Expr, hint *types.Type) *types.Type {
+	if il, ok := node.(*ast.InitListExpr); ok {
+		if t, ok := c.Info.Types[il]; ok && t != nil {
+			return t
+		}
+		return c.checkInitList(il, hint)
+	}
+	return c.checkExpr(node, hint != nil && hint.Kind != types.KindUnknown)
+}
+
 func (c *Checker) checkLocalVar(d *ast.VarDecl) {
 	var declared *types.Type
 	if d.Type != nil {
@@ -166,16 +243,17 @@ func (c *Checker) checkLocalVar(d *ast.VarDecl) {
 	}
 	var initT *types.Type
 	if d.Init != nil {
-		initT = c.checkExpr(d.Init, declared != nil)
+		initT = c.checkValue(d.Init, declared)
 	}
 	vt := declared
-	if vt == nil || vt.Kind == types.KindUnknown {
-		if initT != nil && initT.Kind != types.KindUnknown {
+	if vt == nil {
+		// No declared type: infer from the initializer.
+		if initT != nil {
 			vt = initT
-		} else if vt == nil {
+		} else {
 			vt = types.Unknown
 		}
-	} else if d.Init != nil {
+	} else if vt.Kind != types.KindUnknown && d.Init != nil {
 		c.assignCheck(d.Init, declared, "variable "+d.Name)
 	}
 	if vt == nil {
@@ -205,7 +283,7 @@ func (c *Checker) checkIf(s *ast.IfStmt) {
 		}
 		vt := declared
 		unwrap := false
-		if (vt == nil || vt.Kind == types.KindUnknown) && condT != nil {
+		if vt == nil && condT != nil {
 			if s.Init.Auto && IsOptional(condT) && condT.Elem != nil {
 				vt = condT.Elem
 				unwrap = true
@@ -462,9 +540,14 @@ func (c *Checker) checkSwitch(s *ast.SwitchStmt) {
 		}
 		cases = append(cases, ci)
 		c.pushBlock(false)
+		if c.curBlock != nil {
+			c.curBlock.Breakable = true
+		}
+		c.switchL++
 		for _, bs := range cl.Body {
 			c.checkStmt(bs)
 		}
+		c.switchL--
 		c.popBlock()
 	}
 	c.Info.SwitchCases[s] = cases

@@ -81,6 +81,23 @@ type Options struct {
 	Debug        bool
 	Platform     string
 	Arch         string
+	Diag         *diag.List
+}
+
+// ParseDefineFlag splits a -D argument of the form NAME or NAME=value.
+func ParseDefineFlag(s string) (name, value string) {
+	s = xm.Trim(s)
+	if s == "" {
+		return "", ""
+	}
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		return xm.Trim(s[:i]), s[i+1:]
+	}
+	return s, ""
+}
+
+func isSystemDefName(name string) bool {
+	return xm.IsIn(name, "__XMCPP__", "__VERSION__", "__DEBUG__", "__PLATFORM__", "__ARCH__")
 }
 
 // Processor holds active compile-time definitions.
@@ -100,8 +117,9 @@ func New(opts Options) *Processor {
 	if opts.Features == nil {
 		opts.Features = map[string]bool{}
 	}
-	p := &Processor{Opts: opts, defs: map[string]Value{}, imports: map[string]bool{}}
+	p := &Processor{Opts: opts, defs: map[string]Value{}, imports: map[string]bool{}, Diag: opts.Diag}
 	p.initSystem()
+	p.applyCLIDefines()
 	return p
 }
 
@@ -150,17 +168,20 @@ func (p *Processor) initSystem() {
 	if p.Opts.Debug {
 		set("__DEBUG__", Value{Kind: KindInt, Int: 1})
 	}
+}
+
+func (p *Processor) applyCLIDefines() {
 	for _, name := range sortedKeys(p.Opts.Defines) {
 		if name == "" {
 			continue
 		}
-		val := p.parseDefineValue(p.Opts.Defines[name])
-		if existing, ok := p.defs[name]; ok && existing.Priority == PriSystem {
-			if p.Diag != nil && name != "__DEBUG__" {
+		if isSystemDefName(name) {
+			if p.Diag != nil {
 				p.Diag.Errorf("", 0, 0, "cannot redefine system definition %q from command line", name)
 			}
 			continue
 		}
+		val := p.parseDefineValue(p.Opts.Defines[name])
 		val.Priority = PriCLI
 		val.Defined = true
 		p.defs[name] = val
@@ -369,7 +390,7 @@ func (p *Processor) Process(in Input) Result {
 		top := frames[len(frames)-1]
 		p.Diag.Errorf(in.Path, top.line, 1, "unterminated conditional directive (missing #endif)")
 	}
-	return Result{Src: out.String(), Diag: p.Diag}
+	return Result{Src: p.expandFeatureCalls(in.Path, out.String()), Diag: p.Diag}
 }
 
 type condFrame struct {
@@ -565,13 +586,25 @@ func (p *Processor) defineDirective(path string, lineNo int, kw, rest string, st
 		p.Diag.Errorf(path, lineNo, 1, "cannot redefine compile-time special value %q", name)
 		return
 	}
+	if isSystemDefName(name) {
+		p.Diag.Errorf(path, lineNo, 1, "cannot override system definition %q", name)
+		return
+	}
 	val := p.parseDefineValue(xm.Trim(after))
 	existing, exists := state[name]
-	if exists {
-		if existing.Priority == PriSystem {
-			p.Diag.Errorf(path, lineNo, 1, "cannot override system definition %q", name)
+	if kw == "const" {
+		if exists && existing.Priority == PriConst {
+			p.Diag.Errorf(path, lineNo, 1, "cannot redefine #const %q", name)
 			return
 		}
+		// #const outranks -D, .def imports and source #define.
+		val.Priority = PriConst
+		val.Defined = true
+		state[name] = val
+		p.defs[name] = val
+		return
+	}
+	if exists {
 		if existing.Priority == PriConst {
 			p.Diag.Errorf(path, lineNo, 1, "cannot redefine #const %q", name)
 			return
@@ -580,13 +613,6 @@ func (p *Processor) defineDirective(path string, lineNo int, kw, rest string, st
 			// CLI and imported .def definitions outrank source #define.
 			return
 		}
-	}
-	if kw == "const" {
-		val.Priority = PriConst
-		val.Defined = true
-		state[name] = val
-		p.defs[name] = val
-		return
 	}
 	val.Priority = PriSource
 	val.Defined = true
@@ -660,7 +686,7 @@ func (p *Processor) importDefFile(full, src string, stack []string, state map[st
 				active = false
 				continue
 			}
-			cond, ok := evalCondWith(state, rest)
+			cond, ok := evalCondWith(state, p.Opts.Features, rest)
 			if !ok {
 				p.Diag.Errorf(full, lineNo, 1, "invalid #if expression: %s", rest)
 			}
@@ -677,7 +703,7 @@ func (p *Processor) importDefFile(full, src string, stack []string, state map[st
 				active = false
 				continue
 			}
-			cond, _ := evalCondWith(state, rest)
+			cond, _ := evalCondWith(state, p.Opts.Features, rest)
 			f.active = cond
 			if cond {
 				f.branchTaken = true
@@ -717,6 +743,10 @@ func (p *Processor) importDefFile(full, src string, stack []string, state map[st
 			}
 			if strings.HasPrefix(strings.TrimLeft(after, " \t"), "(") {
 				p.Diag.Errorf(full, lineNo, 1, "parameterized macros are not supported")
+				continue
+			}
+			if isSystemDefName(name) || xm.IsIn(name, "__LINE__", "__FUNC__", "__CLASS__", "__FILE__") {
+				p.Diag.Errorf(full, lineNo, 1, "cannot override system definition %q", name)
 				continue
 			}
 			val := p.parseDefineValue(xm.Trim(after))
@@ -807,7 +837,7 @@ func (p *Processor) findDefFile(from, rel string) (string, bool) {
 }
 
 func (p *Processor) evalCondition(path string, lineNo int, expr string, defs map[string]Value) (bool, bool) {
-	val, ok := evalCondWith(defs, expr)
+	val, ok := evalCondWith(defs, p.Opts.Features, expr)
 	if !ok {
 		p.Diag.Errorf(path, lineNo, 1, "invalid #if expression: %s", expr)
 	}
@@ -815,12 +845,15 @@ func (p *Processor) evalCondition(path string, lineNo int, expr string, defs map
 }
 
 // evalCondWith evaluates a condition in the given definitions map.
-func evalCondWith(defs map[string]Value, expr string) (bool, bool) {
+func evalCondWith(defs map[string]Value, features map[string]bool, expr string) (bool, bool) {
 	toks, err := lexCond(expr)
 	if err != nil {
 		return false, false
 	}
-	ep := &condParser{toks: toks, defs: defs}
+	if features == nil {
+		features = map[string]bool{}
+	}
+	ep := &condParser{toks: toks, defs: defs, features: features}
 	v, err := ep.parseOr()
 	if err != nil {
 		return false, false
@@ -929,9 +962,10 @@ func (e condErr) Error() string { return string(e) }
 func errCond(s string) error { return condErr(s) }
 
 type condParser struct {
-	toks []condTok
-	pos  int
-	defs map[string]Value
+	toks     []condTok
+	pos      int
+	defs     map[string]Value
+	features map[string]bool
 }
 
 func (p *condParser) peek() *condTok {
@@ -1164,12 +1198,215 @@ func (p *condParser) parsePrimary() (Value, error) {
 		if t.text == "false" {
 			return Value{Kind: KindBool, Bool: false, Defined: true}, nil
 		}
+		if t.text == "feature" {
+			return p.parseFeatureCall()
+		}
 		if def, ok := p.defs[t.text]; ok {
 			return def, nil
 		}
 		return Value{Kind: KindInt, Int: 0, Defined: true}, nil
 	}
 	return Value{}, errCond("unexpected token")
+}
+
+func (p *condParser) parseFeatureCall() (Value, error) {
+	if lp := p.next(); lp == nil || lp.kind != "lparen" {
+		return Value{}, errCond("feature expects (")
+	}
+	nameTok := p.next()
+	if nameTok == nil || nameTok.kind != "str" {
+		return Value{}, errCond("feature() expects a string literal")
+	}
+	if rp := p.next(); rp == nil || rp.kind != "rparen" {
+		return Value{}, errCond("feature expects )")
+	}
+	return Value{Kind: KindBool, Bool: p.features[nameTok.val.Str], Defined: true}, nil
+}
+
+// expandFeatureCalls replaces feature("name") with true/false while preserving
+// line/column positions. The intrinsic is compile-time and independent of -D.
+func (p *Processor) expandFeatureCalls(path, src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	i := 0
+	line, col := 1, 1
+	advance := func(n int) {
+		for k := 0; k < n && i+k < len(src); k++ {
+			if src[i+k] == '\n' {
+				line++
+				col = 1
+			} else {
+				col++
+			}
+		}
+		i += n
+	}
+	writeRaw := func(n int) {
+		b.WriteString(src[i : i+n])
+		advance(n)
+	}
+	for i < len(src) {
+		c := src[i]
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			j := i
+			for j < len(src) && src[j] != '\n' {
+				j++
+			}
+			writeRaw(j - i)
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			j := i + 2
+			for j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/') {
+				j++
+			}
+			if j+1 < len(src) {
+				j += 2
+			} else {
+				j = len(src)
+			}
+			writeRaw(j - i)
+			continue
+		}
+		if c == '"' || c == '\'' {
+			j := i + 1
+			esc := false
+			for j < len(src) {
+				if esc {
+					esc = false
+					j++
+					continue
+				}
+				if src[j] == '\\' {
+					esc = true
+					j++
+					continue
+				}
+				if src[j] == c {
+					j++
+					break
+				}
+				if src[j] == '\n' && c == '\'' {
+					break
+				}
+				j++
+			}
+			writeRaw(j - i)
+			continue
+		}
+		if c == '`' {
+			// Skip template-string text; interpolations are unusual for feature().
+			j := i + 1
+			esc := false
+			depth := 0
+			for j < len(src) {
+				if esc {
+					esc = false
+					j++
+					continue
+				}
+				if src[j] == '\\' && depth == 0 {
+					esc = true
+					j++
+					continue
+				}
+				if depth == 0 && src[j] == '`' {
+					j++
+					break
+				}
+				if src[j] == '$' && j+1 < len(src) && src[j+1] == '{' {
+					depth++
+					j += 2
+					continue
+				}
+				if depth > 0 && src[j] == '{' {
+					depth++
+				} else if depth > 0 && src[j] == '}' {
+					depth--
+				}
+				j++
+			}
+			writeRaw(j - i)
+			continue
+		}
+		if isIdentStart(c) {
+			name, end := readIdent(src, i)
+			if name == "feature" {
+				if repl, n, ok := p.tryFeatureCall(path, line, col, src, i, end); ok {
+					b.WriteString(repl)
+					advance(n)
+					continue
+				}
+			}
+			writeRaw(end - i)
+			continue
+		}
+		writeRaw(1)
+	}
+	return b.String()
+}
+
+func (p *Processor) tryFeatureCall(path string, line, col int, src string, start, identEnd int) (string, int, bool) {
+	j := identEnd
+	for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+		j++
+	}
+	if j >= len(src) || src[j] != '(' {
+		return "", 0, false
+	}
+	j++
+	for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+		j++
+	}
+	if j >= len(src) || src[j] != '"' {
+		if p.Diag != nil {
+			p.Diag.Errorf(path, line, col, "feature() expects a string literal")
+		}
+		return "", 0, false
+	}
+	strStart := j
+	j++
+	esc := false
+	for j < len(src) {
+		if esc {
+			esc = false
+			j++
+			continue
+		}
+		if src[j] == '\\' {
+			esc = true
+			j++
+			continue
+		}
+		if src[j] == '"' {
+			j++
+			break
+		}
+		j++
+	}
+	name, err := unquote(src[strStart:j])
+	if err != nil {
+		name = src[strStart+1 : j-1]
+	}
+	for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+		j++
+	}
+	if j >= len(src) || src[j] != ')' {
+		if p.Diag != nil {
+			p.Diag.Errorf(path, line, col, "feature() expects a closing ')'")
+		}
+		return "", 0, false
+	}
+	j++
+	repl := "false"
+	if p.HasFeature(name) {
+		repl = "true"
+	}
+	origLen := j - start
+	if len(repl) < origLen {
+		repl += strings.Repeat(" ", origLen-len(repl))
+	}
+	return repl, origLen, true
 }
 
 // stripCommentsPreserve replaces // comments with spaces while preserving

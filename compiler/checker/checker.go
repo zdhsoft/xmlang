@@ -18,16 +18,19 @@ func Check(l *loader.Loader, list *diag.List) *Info {
 		list = l.Diag
 	}
 	c := &Checker{
-		L:          l,
-		Diag:       list,
-		Info:       newInfo(list),
-		mods:       map[*loader.Module]*ModuleInfo{},
-		pathMods:   map[string]*ModuleInfo{},
+		L:            l,
+		Diag:         list,
+		Info:         newInfo(list),
+		mods:         map[*loader.Module]*ModuleInfo{},
+		pathMods:     map[string]*ModuleInfo{},
 		builtinTypes: map[string]*TypeDef{},
-		methIDs:    map[string]int64{"to_string": 1, "code": 2, "message": 3, "name": 4},
-		methNext:   4,
-		typeInst:   map[string]*types.Type{},
-		checked:    map[*FuncInfo]bool{},
+		methIDs:      map[string]int64{"to_string": 1, "code": 2, "message": 3, "name": 4},
+		methNext:     4,
+		typeInst:     map[string]*types.Type{},
+		checked:      map[*FuncInfo]bool{},
+	}
+	if l != nil && l.Proc != nil {
+		c.Info.Features = l.Proc.Features()
 	}
 	c.run()
 	return c.Info
@@ -59,18 +62,18 @@ type Checker struct {
 	methNext     int64
 	checked      map[*FuncInfo]bool
 
-	typeInst     map[string]*types.Type
-	typeParams   map[string]*types.Type // active type parameter bindings
-	preludeMod   *ModuleInfo
+	typeInst   map[string]*types.Type
+	typeParams map[string]*types.Type // active type parameter bindings
+	preludeMod *ModuleInfo
 
-	mod      *ModuleInfo
-	file     *ast.File
-	curType  *TypeDef
-	curFunc  *FuncInfo
-	curBlock *BlockScope
-	thisVar  *VarInfo
-	asyncOK  bool
-	inCatch  bool
+	mod         *ModuleInfo
+	file        *ast.File
+	curType     *TypeDef
+	curFunc     *FuncInfo
+	curBlock    *BlockScope
+	thisVar     *VarInfo
+	asyncOK     bool
+	inCatch     bool
 	loop        int
 	switchL     int
 	inInit      bool
@@ -80,10 +83,12 @@ type Checker struct {
 
 // BlockScope is a lexical scope for local variables.
 type BlockScope struct {
-	Parent *BlockScope
-	Vars   map[string]*VarInfo
-	IsFunc bool
-	Label  string
+	Parent    *BlockScope
+	Vars      map[string]*VarInfo
+	IsFunc    bool
+	Label     string
+	Breakable bool // explicit `{ ... }` or loop body: valid target for `out`
+	BreakOnly bool // loop body / switch: valid target for `break` but not `out`
 }
 
 func (s *BlockScope) lookup(name string) *VarInfo {
@@ -685,6 +690,10 @@ func (c *Checker) lookupTypeDef(mi *ModuleInfo, name string) *TypeDef {
 }
 
 func (c *Checker) namedType(mi *ModuleInfo, name string, args []*types.Type, ref *ast.TypeRef) *types.Type {
+	if _, bad := types.DeprecatedIntegerNames[name]; bad {
+		c.Diag.Errorf(mi.Path, ref.Span().Start.Line, ref.Span().Start.Col, "unknown type %q: xmcpp has no generic int/uint; use fixed-width types such as i32 or u32", name)
+		return types.Unknown
+	}
 	td := c.lookupTypeDef(mi, name)
 	if td == nil {
 		c.Diag.Errorf(mi.Path, ref.Span().Start.Line, ref.Span().Start.Col, "unknown type %q", name)
@@ -1131,11 +1140,11 @@ func (c *Checker) checkGlobal(vi *VarInfo) {
 		return
 	}
 	c.pushBlock(true)
-	initT := c.checkExpr(d.Init, vi.Type != nil && vi.Type.Kind != types.KindUnknown)
+	initT := c.checkValue(d.Init, vi.Type)
 	c.popBlock()
-	if vi.Type == nil || vi.Type.Kind == types.KindUnknown {
+	if vi.Type == nil {
 		vi.Type = initT
-	} else {
+	} else if vi.Type.Kind != types.KindUnknown {
 		c.assignCheck(d.Init, vi.Type, "variable "+d.Name)
 	}
 	if vi.Type == nil {
@@ -1152,11 +1161,11 @@ func (c *Checker) checkClassBodies(td *TypeDef) {
 			continue
 		}
 		c.pushBlock(true)
-		initT := c.checkExpr(d.Init, fi.Type != nil && fi.Type.Kind != types.KindUnknown)
+		initT := c.checkValue(d.Init, fi.Type)
 		c.popBlock()
-		if fi.Type == nil || fi.Type.Kind == types.KindUnknown {
+		if fi.Type == nil {
 			fi.Type = initT
-		} else {
+		} else if fi.Type.Kind != types.KindUnknown {
 			c.assignCheck(d.Init, fi.Type, "field "+d.Name)
 		}
 	}
@@ -1167,11 +1176,11 @@ func (c *Checker) checkClassBodies(td *TypeDef) {
 		}
 		if d.Init != nil {
 			c.pushBlock(true)
-			initT := c.checkExpr(d.Init, vi.Type != nil && vi.Type.Kind != types.KindUnknown)
+			initT := c.checkValue(d.Init, vi.Type)
 			c.popBlock()
-			if vi.Type == nil || vi.Type.Kind == types.KindUnknown {
+			if vi.Type == nil {
 				vi.Type = initT
-			} else {
+			} else if vi.Type.Kind != types.KindUnknown {
 				c.assignCheck(d.Init, vi.Type, "static field "+d.Name)
 			}
 		}

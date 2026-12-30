@@ -923,7 +923,7 @@ func (c *Checker) checkAssign(e *ast.AssignExpr) *types.Type {
 	if lt == nil {
 		lt = types.Unknown
 	}
-	rt := c.checkExpr(e.R, true)
+	rt := c.checkValue(e.R, lt)
 	if rt == nil {
 		rt = types.Unknown
 	}
@@ -1013,7 +1013,7 @@ func (c *Checker) assignCheck(node ast.Expr, want *types.Type, ctx string) {
 	if want == nil || node == nil {
 		return
 	}
-	got := c.checkExpr(node, true)
+	got := c.checkValue(node, want)
 	if got == nil {
 		return
 	}
@@ -1070,6 +1070,18 @@ func (c *Checker) assignCheck(node ast.Expr, want *types.Type, ctx string) {
 	if got.Kind == types.KindClass && want.Kind == types.KindClass {
 		if c.derivesFrom(got, want) {
 			return
+		}
+	}
+	if got.Kind == types.KindPointer && want.Kind == types.KindPointer {
+		if got.Elem != nil && want.Elem != nil {
+			if types.Equal(got.Elem, want.Elem) || c.derivesFrom(got.Elem, want.Elem) {
+				return
+			}
+			if want.Elem.Kind == types.KindInterface && (got.Elem.Kind == types.KindClass || got.Elem.Kind == types.KindInterface || got.Elem.Kind == types.KindStruct) {
+				if c.implements(got.Elem, want.Elem) {
+					return
+				}
+			}
 		}
 	}
 	c.diagAt(node, "%s: cannot assign %s to %s", ctx, got.String(), want.String())
@@ -1174,6 +1186,9 @@ func (c *Checker) checkCall(e *ast.CallExpr) *types.Type {
 		// Explicit generic function call `max<i32>(1, 2)`.
 		if len(id.TypeArgs) > 0 {
 			return c.checkGenericCall(e, id)
+		}
+		if id.Name == "feature" {
+			return c.checkFeatureCall(e)
 		}
 		// Local variable holding a function / closure.
 		if v := c.lookupLocal(id.Name); v != nil {
@@ -1374,8 +1389,9 @@ func (c *Checker) checkBracedCall(e *ast.CallExpr) *types.Type {
 	}
 	c.Info.InitStructs[e.Init] = td
 	c.checkInitListWithHint(e.Init, target, td)
+	c.Info.Calls[e] = &CallInfo{Kind: CallCtor, TypeDef: td, Type: target}
 	if td != nil && (td.Kind == "struct" || td.Kind == "class") {
-		c.Info.Calls[e] = &CallInfo{Kind: CallCtor, TypeDef: td, Type: target}
+		c.Info.Calls[e].IsCtor = true
 	}
 	c.Info.Types[e] = target
 	return target
@@ -2658,6 +2674,28 @@ func (c *Checker) checkReflect(e *ast.ReflectExpr) *types.Type {
 // ---------------------------------------------------------------------------
 // Builtins: conversions and builtin methods
 // ---------------------------------------------------------------------------
+
+func (c *Checker) checkFeatureCall(e *ast.CallExpr) *types.Type {
+	if len(e.Args) != 1 {
+		c.diagAt(e, "feature() expects exactly one string literal argument")
+		for _, a := range e.Args {
+			c.checkExpr(a.Value, false)
+		}
+		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "feature", Type: types.Bool}
+		return types.Bool
+	}
+	arg := e.Args[0].Value
+	lit, ok := arg.(*ast.StringLit)
+	if !ok {
+		c.checkExpr(arg, false)
+		c.diagAt(arg, "feature() argument must be a string literal")
+		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "feature", Type: types.Bool}
+		return types.Bool
+	}
+	c.Info.Types[lit] = types.String
+	c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "feature", Type: types.Bool}
+	return types.Bool
+}
 
 func (c *Checker) checkBuiltinOrConvert(e *ast.CallExpr, target *types.Type, typeArgs []*ast.TypeRef) *types.Type {
 	var args []*types.Type

@@ -36,7 +36,6 @@ func (p *Parser) ParseFile() *ast.File {
 		case lexer.TokExport:
 			// Could be `export { a, b };` or export on a declaration.
 			if p.peek(1).Kind == lexer.TokLBrace {
-				p.pos++
 				ex := p.parseExportList()
 				f.Exports = append(f.Exports, ex)
 				continue
@@ -220,7 +219,7 @@ func (p *Parser) parseDecl(exported bool) ast.Decl {
 	case lexer.TokConst:
 		return p.parseVarDecl(exported, true, decorators)
 	case lexer.TokStatic:
-		return p.parseVarDecl(exported, false, decorators)
+		return p.parseFuncOrVarDecl(exported, decorators)
 	}
 	// Function, constructor-like, or variable declaration.
 	return p.parseFuncOrVarDecl(exported, decorators)
@@ -331,12 +330,15 @@ func (p *Parser) parseClassDecl(kind lexer.Kind, exported bool, decorators []ast
 }
 
 func (p *Parser) looksLikeStaticMethod() bool {
-	if p.peek(1).Kind != lexer.TokStatic {
+	saved := p.pos
+	if p.at(lexer.TokStatic) {
+		p.pos++
+	} else if p.peek(1).Kind == lexer.TokStatic {
+		p.pos += 2
+	} else {
 		return false
 	}
-	saved := p.pos
 	// Skip static and delegate to looksLikeMethod.
-	p.pos++
 	ok := p.looksLikeMethod()
 	p.pos = saved
 	return ok
@@ -398,8 +400,24 @@ func (p *Parser) looksLikeMethod() bool {
 			}
 			return false
 		case lexer.TokOperator:
-			// `ReturnType operator+(...)`
-			return p.toks[i+1].Kind == lexer.TokLParen
+			// `ReturnType operator+(...)` / `operator[]( ... )`
+			if i+1 < len(p.toks) && p.toks[i+1].Kind == lexer.TokLParen {
+				return true
+			}
+			// 带符号的运算符重载：`operator+`、`operator[]` 等。
+			for j := i + 1; j < len(p.toks); j++ {
+				k := p.toks[j].Kind
+				if k == lexer.TokLParen {
+					return true
+				}
+				if p.toks[j].Pos.Line != p.toks[i].Pos.Line {
+					return false
+				}
+				if k == lexer.TokSemicolon || k == lexer.TokLBrace || k == lexer.TokRBrace || k == lexer.TokAssign {
+					return false
+				}
+			}
+			return false
 		default:
 			return false
 		}
@@ -769,10 +787,10 @@ func (p *Parser) parseVarDecl(exported, constDecl bool, decorators []ast.Decorat
 			vd.Type = p.parseTypeRef()
 		}
 		if p.eat(lexer.TokAssign) {
-			vd.Init = p.parseExpr()
+			vd.Init = p.parseAssignInit()
 		} else if p.at(lexer.TokLBrace) {
 			vd.Init = p.parseInitList(nil)
-		} else {
+		} else if vd.Type == nil {
 			t := p.tok()
 			p.errorf(t.Pos.Line, t.Pos.Col, "auto variable %q requires an initializer", nameTok.Lit)
 		}
@@ -790,7 +808,7 @@ func (p *Parser) parseVarDecl(exported, constDecl bool, decorators []ast.Decorat
 	p.pos++
 	vd := &ast.VarDecl{Name: nameTok.Lit, Type: typ, Const: constDecl, Export: exported, Static: static, Decorators: decorators}
 	if p.eat(lexer.TokAssign) {
-		vd.Init = p.parseExpr()
+		vd.Init = p.parseAssignInit()
 	} else if p.at(lexer.TokLBrace) {
 		vd.Init = p.parseInitList(nil)
 	}
@@ -1001,13 +1019,19 @@ func (p *Parser) parseTypeArgs() ([]*ast.TypeRef, ast.Span) {
 // typeArgStart reports whether the current token can begin a type argument
 // list in an expression context (used to disambiguate `<` comparison).
 func (p *Parser) typeArgStart() bool {
-	if !p.at(lexer.TokLt) {
+	return p.typeArgStartAt(p.pos)
+}
+
+// typeArgStartAt is typeArgStart for an arbitrary token index (e.g. the `<`
+// that follows an identifier, before the identifier is consumed).
+func (p *Parser) typeArgStartAt(start int) bool {
+	if start >= len(p.toks) || p.toks[start].Kind != lexer.TokLt {
 		return false
 	}
 	// Scan a balanced <...> and require a closing '>' followed by one of the
 	// tokens legal after a type argument list in an expression.
 	depth := 0
-	i := p.pos
+	i := start
 	for i < len(p.toks) {
 		k := p.toks[i].Kind
 		switch k {
@@ -1032,6 +1056,8 @@ func (p *Parser) typeArgStart() bool {
 				return xm.IsIn(next, lexer.TokLParen, lexer.TokLBrace, lexer.TokDot, lexer.TokColonColon, lexer.TokQuestionDot, lexer.TokComma, lexer.TokRParen, lexer.TokSemicolon, lexer.TokRBracket, lexer.TokRBrace)
 			}
 		case lexer.TokIdent, lexer.TokComma, lexer.TokStar, lexer.TokDotDot:
+		case lexer.TokInt:
+			// 允许 `array<i32, 4>` 这样的数字泛型参数。
 		default:
 			if !lexer.IsTypeKeyword(k) && k != lexer.TokPromise {
 				return false

@@ -87,6 +87,7 @@ func New(opts Options, list *diag.List) *Loader {
 		Debug:        opts.PreprocessOpts.Debug,
 		Platform:     opts.PreprocessOpts.Platform,
 		Arch:         opts.PreprocessOpts.Arch,
+		Diag:         list,
 	}
 	// Default include paths include the working directory and project root.
 	if len(pp.IncludePaths) == 0 {

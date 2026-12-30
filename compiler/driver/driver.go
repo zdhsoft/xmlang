@@ -14,24 +14,48 @@ import (
 	"github.com/xmcpp/xmcpp/compiler/diag"
 	"github.com/xmcpp/xmcpp/compiler/loader"
 	"github.com/xmcpp/xmcpp/compiler/monomorph"
+	"github.com/xmcpp/xmcpp/compiler/preprocess"
 	"github.com/zdhsoft/xmutilsgo/xm"
 )
 
 // Options controls a compile or run invocation.
 type Options struct {
-	Entry        string   // entry .xmcpp source file
-	Output       string   // output binary path (build)
-	StdlibRoot   string   // langlib root
-	RuntimeDir   string   // compiler/runtime directory
-	Clang        string   // clang binary
-	EmitLLVM     bool     // print/emit LLVM IR instead of building
-	LLVMOut      string   // path to write IR when EmitLLVM is set
-	OptLevel     string   // clang optimization flag (-O0/-O2/...)
-	KeepTemp     bool     // keep temporary files
-	SearchPaths  []string // extra module search paths
-	Defines      []string // -D NAME[=value] preprocessor defines
-	Features     []string // --feature=name
-	WarningsErr  bool
+	Entry       string   // entry .xmcpp source file
+	Output      string   // output binary path (build)
+	StdlibRoot  string   // langlib root
+	RuntimeDir  string   // compiler/runtime directory
+	Clang       string   // clang binary
+	EmitLLVM    bool     // print/emit LLVM IR instead of building
+	LLVMOut     string   // path to write IR when EmitLLVM is set
+	OptLevel    string   // clang optimization flag (-O0/-O2/...)
+	KeepTemp    bool     // keep temporary files
+	SearchPaths []string // extra module search paths
+	Defines     []string // -D NAME[=value] preprocessor defines
+	Features    []string // --feature=name
+	Debug       bool     // debug build: injects __DEBUG__
+	WarningsErr bool
+}
+
+func cliDefines(items []string) map[string]string {
+	out := map[string]string{}
+	for _, item := range items {
+		name, val := preprocess.ParseDefineFlag(item)
+		if name != "" {
+			out[name] = val
+		}
+	}
+	return out
+}
+
+func cliFeatures(items []string) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range items {
+		f = strings.TrimSpace(f)
+		if f != "" {
+			out[f] = true
+		}
+	}
+	return out
 }
 
 func firstExisting(paths []string) string {
@@ -136,10 +160,10 @@ func (o *Options) DefaultClang() string {
 
 // Result reports the outcome of a pipeline run.
 type Result struct {
-	IR       string // generated LLVM IR
-	ExePath  string // built executable path (if any)
-	Diag     *diag.List
-	Success  bool
+	IR      string // generated LLVM IR
+	ExePath string // built executable path (if any)
+	Diag    *diag.List
+	Success bool
 }
 
 // Compile runs front-end phases and returns the textual LLVM IR.
@@ -150,7 +174,13 @@ func Compile(entry string, opts Options) *Result {
 	l := loader.New(loader.Options{
 		StdlibRoot:       opts.DefaultStdlibRoot(),
 		SearchPaths:      opts.SearchPaths,
+		IncludePaths:     opts.SearchPaths,
 		WarningsAsErrors: opts.WarningsErr,
+		PreprocessOpts: preprocess.Options{
+			Defines:  cliDefines(opts.Defines),
+			Features: cliFeatures(opts.Features),
+			Debug:    opts.Debug,
+		},
 	}, list)
 	entryMod := l.LoadEntry(entry)
 	if entryMod == nil {

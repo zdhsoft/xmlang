@@ -20,6 +20,11 @@ Usage:
   xmcpp check <file.xmcpp>        type-check only
   xmcpp --emit-llvm <file>        print LLVM IR
   xmcpp --help                    show this help
+
+Compile switches:
+  -D NAME[=value]                 command-line compile switch
+  --feature=name                  enable a feature flag (also --feature name)
+  --debug, -g                     debug build (__DEBUG__ is defined)
 `
 
 func main() {
@@ -54,8 +59,13 @@ func main() {
 			os.Exit(0)
 		case a == "--emit-llvm":
 			emitOnly = true
+		case a == "--debug" || a == "-g":
+			opts.Debug = true
 		case strings.HasPrefix(a, "--feature="):
 			opts.Features = append(opts.Features, strings.TrimPrefix(a, "--feature="))
+		case a == "--feature" && i+1 < len(args):
+			i++
+			opts.Features = append(opts.Features, args[i])
 		case a == "-D" && i+1 < len(args):
 			i++
 			opts.Defines = append(opts.Defines, args[i])
