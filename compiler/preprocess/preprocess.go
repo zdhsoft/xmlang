@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/zdhsoft/xmutilsgo/xm"
 	"github.com/xmcpp/xmcpp/compiler/diag"
+	"github.com/zdhsoft/xmutilsgo/xm"
 )
 
 const (
@@ -401,6 +401,12 @@ func readIdent(s string, i int) (string, int) {
 	return s[start:i], i
 }
 
+// readIdentRest returns the identifier at the start of s and the remaining text.
+func readIdentRest(s string) (string, string) {
+	name, end := readIdent(s, 0)
+	return name, s[end:]
+}
+
 // stripDirectiveComment removes a trailing // comment outside string literals.
 func stripDirectiveComment(s string) string {
 	inStr := byte(0)
@@ -453,7 +459,7 @@ func (p *Processor) handleDirective(path string, lineNo int, text string, frames
 	}
 	switch kw {
 	case "ifdef", "ifndef":
-		name, _ := readIdent(rest, 0)
+		name, _ := readIdentRest(rest)
 		if name == "" {
 			p.Diag.Errorf(path, lineNo, 1, "expected identifier after #%s", kw)
 		}
@@ -545,7 +551,7 @@ func (p *Processor) handleDirective(path string, lineNo int, text string, frames
 
 func (p *Processor) defineDirective(path string, lineNo int, kw, rest string, state map[string]Value) {
 	rest = stripDirectiveComment(rest)
-	name, after := readIdent(rest, 0)
+	name, after := readIdentRest(rest)
 	if name == "" {
 		p.Diag.Errorf(path, lineNo, 1, "expected identifier in #%s", kw)
 		return
@@ -641,7 +647,7 @@ func (p *Processor) importDefFile(full, src string, stack []string, state map[st
 		}
 		switch kw {
 		case "ifdef", "ifndef":
-			name, _ := readIdent(rest, 0)
+			name, _ := readIdentRest(rest)
 			cond := state[name].Defined
 			if kw == "ifndef" {
 				cond = !cond
@@ -704,7 +710,7 @@ func (p *Processor) importDefFile(full, src string, stack []string, state map[st
 			if !curActive {
 				continue
 			}
-			name, after := readIdent(rest, 0)
+			name, after := readIdentRest(rest)
 			if name == "" {
 				p.Diag.Errorf(full, lineNo, 1, "expected identifier in #%s", kw)
 				continue

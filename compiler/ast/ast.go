@@ -211,22 +211,22 @@ func (*EnumDecl) declNode() {}
 // ClassDecl covers class, struct and interface declarations.
 type ClassDecl struct {
 	Base
-	Name       string
-	Kind       string // class | struct | interface
-	TypeParams []TypeParam
-	BaseClass  *TypeRef
-	Interfaces []*TypeRef
-	Fields     []*FieldDecl
-	Methods    []*FuncDecl
+	Name         string
+	Kind         string // class | struct | interface
+	TypeParams   []TypeParam
+	BaseClass    *TypeRef
+	Interfaces   []*TypeRef
+	Fields       []*FieldDecl
+	Methods      []*FuncDecl
 	Constructors []*FuncDecl
-	Destructor *FuncDecl
+	Destructor   *FuncDecl
 	StaticFields []*FieldDecl
-	Access     string
-	Export     bool
-	Final      bool
-	Decorators []Decorator
-	Where      map[string][]string
-	ModName    string
+	Access       string
+	Export       bool
+	Final        bool
+	Decorators   []Decorator
+	Where        map[string][]string
+	ModName      string
 	// Resolved in checker
 	BuiltinInterface string
 }
@@ -322,11 +322,11 @@ type InitVar struct {
 
 type IfStmt struct {
 	Base
-	Cond     Expr
-	Init     *VarDecl // if (auto n = expr) or if (int n = expr)
-	Then     Stmt
-	Else     Stmt
-	HasElse  bool
+	Cond    Expr
+	Init    *VarDecl // if (auto n = expr) or if (int n = expr)
+	Then    Stmt
+	Else    Stmt
+	HasElse bool
 }
 
 func (*IfStmt) stmtNode() {}
@@ -349,10 +349,10 @@ func (*DoWhileStmt) stmtNode() {}
 
 type ForStmt struct {
 	Base
-	Init  Stmt
-	Cond  Expr
-	Step  Expr
-	Body  Stmt
+	Init Stmt
+	Cond Expr
+	Step Expr
+	Body Stmt
 }
 
 func (*ForStmt) stmtNode() {}
@@ -425,10 +425,10 @@ func (*ThrowStmt) stmtNode() {}
 
 type CatchClause struct {
 	Base
-	Type  *TypeRef // nil for catch (...)
-	Name  string
-	All   bool
-	Body  *BlockStmt
+	Type *TypeRef // nil for catch (...)
+	Name string
+	All  bool
+	Body *BlockStmt
 }
 
 type TryStmt struct {
@@ -447,13 +447,13 @@ func (*YieldStmt) stmtNode() {}
 // DestructureStmt is `auto [a, b] = expr` or `auto {x, y} = obj`.
 type DestructureStmt struct {
 	Base
-	Object   bool // true for {name, age}
-	Names    []string
-	Fields   []string // for object destructuring; same as Names when omitted
-	Type     *TypeRef
-	Value    Expr
-	Const    bool
-	Assign   bool // plain assignment destructuring instead of declaration
+	Object bool // true for {name, age}
+	Names  []string
+	Fields []string // for object destructuring; same as Names when omitted
+	Type   *TypeRef
+	Value  Expr
+	Const  bool
+	Assign bool // plain assignment destructuring instead of declaration
 }
 
 func (*DestructureStmt) stmtNode() {}
@@ -477,7 +477,7 @@ type IntLit struct {
 	Raw    string
 	Value  string // normalized digits without underscores
 	Suffix string // "" i8 i16 i32 i64 i128 u u8 ...
-	Base   int    // 10, 16, 2, 8
+	Radix  int    // 10, 16, 2, 8
 }
 
 func (*IntLit) exprNode() {}
@@ -613,6 +613,7 @@ type MemberExpr struct {
 	Name     string
 	Optional bool // ?.
 	Arrow    bool // ->
+	Scope    bool // ::
 	TypeArgs []*TypeRef
 }
 
@@ -659,8 +660,8 @@ func (*NameOfExpr) exprNode() {}
 
 type ReflectExpr struct {
 	Base
-	X     Expr
-	Type  *TypeRef // set when reflect(Type)
+	X      Expr
+	Type   *TypeRef // set when reflect(Type)
 	IsType bool
 }
 
@@ -726,8 +727,12 @@ func Walk(n Node, fn func(Node) bool) {
 				Walk(x.Params[i].Type, fn)
 			}
 		}
-		Walk(x.ReturnType, fn)
-		Walk(x.Body, fn)
+		if x.ReturnType != nil {
+			Walk(x.ReturnType, fn)
+		}
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
 	case *ClassDecl:
 		for _, f := range x.Fields {
 			Walk(f, fn)
@@ -738,39 +743,81 @@ func Walk(n Node, fn func(Node) bool) {
 		for _, c := range x.Constructors {
 			Walk(c, fn)
 		}
-		Walk(x.Destructor, fn)
+		if x.Destructor != nil {
+			Walk(x.Destructor, fn)
+		}
 	case *FieldDecl:
-		Walk(x.Type, fn)
-		Walk(x.Init, fn)
+		if x.Type != nil {
+			Walk(x.Type, fn)
+		}
+		if x.Init != nil {
+			Walk(x.Init, fn)
+		}
 	case *VarDecl:
-		Walk(x.Type, fn)
-		Walk(x.Init, fn)
+		if x.Type != nil {
+			Walk(x.Type, fn)
+		}
+		if x.Init != nil {
+			Walk(x.Init, fn)
+		}
 	case *BlockStmt:
 		for _, s := range x.Stmts {
 			Walk(s, fn)
 		}
 	case *IfStmt:
-		Walk(x.Init, fn)
-		Walk(x.Cond, fn)
-		Walk(x.Then, fn)
-		Walk(x.Else, fn)
+		if x.Init != nil {
+			Walk(x.Init, fn)
+		}
+		if x.Cond != nil {
+			Walk(x.Cond, fn)
+		}
+		if x.Then != nil {
+			Walk(x.Then, fn)
+		}
+		if x.Else != nil {
+			Walk(x.Else, fn)
+		}
 	case *WhileStmt:
-		Walk(x.Cond, fn)
-		Walk(x.Body, fn)
+		if x.Cond != nil {
+			Walk(x.Cond, fn)
+		}
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
 	case *DoWhileStmt:
-		Walk(x.Body, fn)
-		Walk(x.Cond, fn)
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
+		if x.Cond != nil {
+			Walk(x.Cond, fn)
+		}
 	case *ForStmt:
-		Walk(x.Init, fn)
-		Walk(x.Cond, fn)
-		Walk(x.Step, fn)
-		Walk(x.Body, fn)
+		if x.Init != nil {
+			Walk(x.Init, fn)
+		}
+		if x.Cond != nil {
+			Walk(x.Cond, fn)
+		}
+		if x.Step != nil {
+			Walk(x.Step, fn)
+		}
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
 	case *RangeForStmt:
-		Walk(x.Decl, fn)
-		Walk(x.Iterable, fn)
-		Walk(x.Body, fn)
+		if x.Decl != nil {
+			Walk(x.Decl, fn)
+		}
+		if x.Iterable != nil {
+			Walk(x.Iterable, fn)
+		}
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
 	case *SwitchStmt:
-		Walk(x.Expr, fn)
+		if x.Expr != nil {
+			Walk(x.Expr, fn)
+		}
 		for i := range x.Cases {
 			for _, e := range x.Cases[i].Exprs {
 				Walk(e, fn)
@@ -780,78 +827,152 @@ func Walk(n Node, fn func(Node) bool) {
 			}
 		}
 	case *ReturnStmt:
-		Walk(x.Value, fn)
+		if x.Value != nil {
+			Walk(x.Value, fn)
+		}
 		for _, e := range x.Multi {
 			Walk(e, fn)
 		}
 	case *DeferStmt:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *ThrowStmt:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *TryStmt:
-		Walk(x.Body, fn)
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
 		for i := range x.Catches {
-			Walk(x.Catches[i].Body, fn)
+			if x.Catches[i].Body != nil {
+				Walk(x.Catches[i].Body, fn)
+			}
 		}
-		Walk(x.Finally, fn)
+		if x.Finally != nil {
+			Walk(x.Finally, fn)
+		}
 	case *DestructureStmt:
-		Walk(x.Value, fn)
-	case *ExprStmt:
-		Walk(x.X, fn)
-	case *LabeledStmt:
-		Walk(x.Stmt, fn)
-	case *DeclStmt:
-		Walk(x.Decl, fn)
-	case *UnaryExpr:
-		Walk(x.X, fn)
-	case *UpdateExpr:
-		Walk(x.X, fn)
-	case *BinaryExpr:
-		Walk(x.L, fn)
-		Walk(x.R, fn)
-	case *AssignExpr:
-		Walk(x.L, fn)
-		Walk(x.R, fn)
-	case *TernaryExpr:
-		Walk(x.Cond, fn)
-		Walk(x.Then, fn)
-		Walk(x.Else, fn)
-	case *CallExpr:
-		Walk(x.Fun, fn)
-		for _, a := range x.Args {
-			Walk(a.Value, fn)
+		if x.Value != nil {
+			Walk(x.Value, fn)
 		}
-		Walk(x.Init, fn)
+	case *ExprStmt:
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
+	case *LabeledStmt:
+		if x.Stmt != nil {
+			Walk(x.Stmt, fn)
+		}
+	case *DeclStmt:
+		if x.Decl != nil {
+			Walk(x.Decl, fn)
+		}
+	case *UnaryExpr:
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
+	case *UpdateExpr:
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
+	case *BinaryExpr:
+		if x.L != nil {
+			Walk(x.L, fn)
+		}
+		if x.R != nil {
+			Walk(x.R, fn)
+		}
+	case *AssignExpr:
+		if x.L != nil {
+			Walk(x.L, fn)
+		}
+		if x.R != nil {
+			Walk(x.R, fn)
+		}
+	case *TernaryExpr:
+		if x.Cond != nil {
+			Walk(x.Cond, fn)
+		}
+		if x.Then != nil {
+			Walk(x.Then, fn)
+		}
+		if x.Else != nil {
+			Walk(x.Else, fn)
+		}
+	case *CallExpr:
+		if x.Fun != nil {
+			Walk(x.Fun, fn)
+		}
+		for _, a := range x.Args {
+			if a.Value != nil {
+				Walk(a.Value, fn)
+			}
+		}
+		if x.Init != nil {
+			Walk(x.Init, fn)
+		}
 	case *InitListExpr:
 		for _, e := range x.Elems {
-			Walk(e.Value, fn)
+			if e.Value != nil {
+				Walk(e.Value, fn)
+			}
 		}
 	case *IndexExpr:
-		Walk(x.X, fn)
-		Walk(x.Index, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
+		if x.Index != nil {
+			Walk(x.Index, fn)
+		}
 	case *MemberExpr:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *MemberRefExpr:
-		Walk(x.X, fn)
-		Walk(x.Ref, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
+		if x.Ref != nil {
+			Walk(x.Ref, fn)
+		}
 	case *RangeExpr:
-		Walk(x.Start, fn)
-		Walk(x.End, fn)
+		if x.Start != nil {
+			Walk(x.Start, fn)
+		}
+		if x.End != nil {
+			Walk(x.End, fn)
+		}
 	case *SpreadExpr:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *AwaitExpr:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *NameOfExpr:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *ReflectExpr:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *LambdaExpr:
-		Walk(x.Body, fn)
+		if x.Body != nil {
+			Walk(x.Body, fn)
+		}
 	case *GroupExpr:
-		Walk(x.X, fn)
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
 	case *TemplateExpr:
 		for _, p := range x.Parts {
-			Walk(p, fn)
+			if p != nil {
+				Walk(p, fn)
+			}
 		}
 	}
 }

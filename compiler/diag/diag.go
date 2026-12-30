@@ -49,7 +49,7 @@ func (d Diagnostic) String() string {
 
 // List collects diagnostics in source order.
 type List struct {
-	Items        []Diagnostic
+	Items            []Diagnostic
 	WarningsAsErrors bool
 }
 
