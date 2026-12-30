@@ -1,0 +1,176 @@
+{
+  "CDN Function": {
+    "scope": "xmcpp",
+    "prefix": "fn",
+    "body": "${1:void} ${2:name}(${3}) {\n\t$0\n}",
+    "description": "声明函数"
+  },
+  "CDN Export Function": {
+    "scope": "xmcpp",
+    "prefix": "fnx",
+    "body": "export ${1:void} ${2:name}(${3}) {\n\t$0\n}",
+    "description": "声明并导出函数"
+  },
+  "CDN Async Function": {
+    "scope": "xmcpp",
+    "prefix": "fnasy",
+    "body": "async ${1:void} ${2:name}(${3}) {\n\t$0\n}",
+    "description": "声明异步函数"
+  },
+  "CDN Main": {
+    "scope": "xmcpp",
+    "prefix": "main",
+    "body": "void main() {\n\t$0\n}",
+    "description": "程序入口 main 函数"
+  },
+  "CDN Async Main": {
+    "scope": "xmcpp",
+    "prefix": "mainasy",
+    "body": "async void main() {\n\t$0\n}",
+    "description": "异步程序入口 main 函数"
+  },
+  "CDN Struct": {
+    "scope": "xmcpp",
+    "prefix": "struct",
+    "body": "struct ${1:Name} {\n\t${2:i32} ${3:field};\n\t$0\n}",
+    "description": "声明结构体"
+  },
+  "CDN Class": {
+    "scope": "xmcpp",
+    "prefix": "class",
+    "body": "class ${1:Name} {\n\t${2:private}:\n\t${3:i32} ${4:field};\n\n\t${5:public}:\n\t${1}(${6}) {\n\t\t$0\n\t}\n}",
+    "description": "声明类（含构造函数）"
+  },
+  "CDN Interface": {
+    "scope": "xmcpp",
+    "prefix": "interface",
+    "body": "interface ${1:Name} {\n\t${2:void} ${3:method}(${4});\n\t$0\n}",
+    "description": "声明接口"
+  },
+  "CDN Enum": {
+    "scope": "xmcpp",
+    "prefix": "enum",
+    "body": "enum ${1:Name} {\n\t${2:A},\n\t${3:B},\n\t$0\n}",
+    "description": "声明枚举"
+  },
+  "CDN Type Alias": {
+    "scope": "xmcpp",
+    "prefix": "typealias",
+    "body": "type ${1:Name} = ${2:i64};",
+    "description": "声明类型别名"
+  },
+  "CDN If": {
+    "scope": "xmcpp",
+    "prefix": "if",
+    "body": "if (${1:cond}) {\n\t$0\n}",
+    "description": "if 条件语句"
+  },
+  "CDN If Else": {
+    "scope": "xmcpp",
+    "prefix": "ifelse",
+    "body": "if (${1:cond}) {\n\t${2}\n} else {\n\t$0\n}",
+    "description": "if / else 条件语句"
+  },
+  "CDN While": {
+    "scope": "xmcpp",
+    "prefix": "while",
+    "body": "while (${1:cond}) {\n\t$0\n}",
+    "description": "while 循环"
+  },
+  "CDN For": {
+    "scope": "xmcpp",
+    "prefix": "for",
+    "body": "for (${1:i32 i = 0}; ${2:i < n}; ${3:i++}) {\n\t$0\n}",
+    "description": "传统 for 循环"
+  },
+  "CDN Range For": {
+    "scope": "xmcpp",
+    "prefix": "forin",
+    "body": "for (${1:auto x} : ${2:container}) {\n\t$0\n}",
+    "description": "范围 for 循环"
+  },
+  "CDN Switch": {
+    "scope": "xmcpp",
+    "prefix": "switch",
+    "body": "switch (${1:expr}) {\n\tcase ${2:value}:\n\t\t$0\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}",
+    "description": "switch 分支"
+  },
+  "CDN Try Catch": {
+    "scope": "xmcpp",
+    "prefix": "try",
+    "body": "try {\n\t$0\n} catch (${1:error e}) {\n\t${2}\n}",
+    "description": "try / catch 块"
+  },
+  "CDN Try Catch Finally": {
+    "scope": "xmcpp",
+    "prefix": "tryfinally",
+    "body": "try {\n\t${1}\n} catch (${2:error e}) {\n\t${3}\n} finally {\n\t$0\n}",
+    "description": "try / catch / finally 块"
+  },
+  "CDN Defer": {
+    "scope": "xmcpp",
+    "prefix": "defer",
+    "body": "defer ${1:expr};",
+    "description": "defer 延迟执行"
+  },
+  "CDN Import": {
+    "scope": "xmcpp",
+    "prefix": "import",
+    "body": "import ${1:std.io};",
+    "description": "导入模块"
+  },
+  "CDN Import As": {
+    "scope": "xmcpp",
+    "prefix": "importas",
+    "body": "import ${1:std.io} as ${2:io};",
+    "description": "导入模块并设置别名"
+  },
+  "CDN Import Selective": {
+    "scope": "xmcpp",
+    "prefix": "importfrom",
+    "body": "import { ${1:name} } from ${2:std.io};",
+    "description": "选择性导入符号"
+  },
+  "CDN Ifdef": {
+    "scope": "xmcpp",
+    "prefix": "#ifdef",
+    "body": "#ifdef ${1:NAME}\n${0}\n#endif",
+    "description": "条件编译块"
+  },
+  "CDN Define": {
+    "scope": "xmcpp",
+    "prefix": "#define",
+    "body": "#define ${1:NAME} ${2:1}",
+    "description": "定义编译开关"
+  },
+  "CDN Vector": {
+    "scope": "xmcpp",
+    "prefix": "vector",
+    "body": "vector<${1:i32}> ${2:v} = {${0}};",
+    "description": "声明 vector"
+  },
+  "CDN Map": {
+    "scope": "xmcpp",
+    "prefix": "map",
+    "body": "map<${1:string}, ${2:i32}> ${3:m}{};",
+    "description": "声明 map"
+  },
+  "CDN Set": {
+    "scope": "xmcpp",
+    "prefix": "set",
+    "body": "set<${1:i32}> ${2:s}{};",
+    "description": "声明 set"
+  },
+  "CDN Optional": {
+    "scope": "xmcpp",
+    "prefix": "optional",
+    "body": "optional<${1:i32}> ${2:opt} = nil;",
+    "description": "声明 optional"
+  },
+  "CDN Lambda": {
+    "scope": "xmcpp",
+    "prefix": "lambda",
+    "body": "[${1:&}](${2:i32 x}) -> ${3:i32} {\n\treturn $0;\n}",
+    "description": "lambda 表达式"
+  }
+}

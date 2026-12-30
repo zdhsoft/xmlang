@@ -1,0 +1,4 @@
+*.vsix
+.vscodeignore
+test-*.js
+node_modules

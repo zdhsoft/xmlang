@@ -1,0 +1,26 @@
+{
+  "CDN Define": {
+    "scope": "xmcpp-def",
+    "prefix": "#define",
+    "body": "#define ${1:NAME} ${2:1}",
+    "description": "定义编译开关"
+  },
+  "CDN Const": {
+    "scope": "xmcpp-def",
+    "prefix": "#const",
+    "body": "#const ${1:NAME} ${2:1}",
+    "description": "定义不可覆盖的编译期常量"
+  },
+  "CDN Import Def": {
+    "scope": "xmcpp-def",
+    "prefix": "#import",
+    "body": "#import \"${1:config.def}\"",
+    "description": "导入其它 .def 文件"
+  },
+  "CDN Ifdef": {
+    "scope": "xmcpp-def",
+    "prefix": "#ifdef",
+    "body": "#ifdef ${1:NAME}\n${0}\n#endif",
+    "description": "条件编译块"
+  }
+}

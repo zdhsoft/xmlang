@@ -1,0 +1,65 @@
+{
+  "name": "xmcpp",
+  "displayName": "xmcpp",
+  "description": "xmcpp / xmlang 语言支持：语法高亮、智能补全、悬停提示、签名帮助、跳转定义与代码片段",
+  "version": "0.1.0",
+  "publisher": "zdhsoft",
+  "engines": {
+    "vscode": "^1.70.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:xmcpp",
+    "onLanguage:xmcpp-def"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "xmcpp",
+        "aliases": [
+          "xmcpp",
+          "xmlang"
+        ],
+        "extensions": [
+          ".xmcpp"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "xmcpp-def",
+        "aliases": [
+          "xmcpp def"
+        ],
+        "extensions": [
+          ".def"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "xmcpp",
+        "scopeName": "source.xmcpp",
+        "path": "./syntaxes/xmcpp.tmLanguage.json"
+      },
+      {
+        "language": "xmcpp-def",
+        "scopeName": "source.xmcpp-def",
+        "path": "./syntaxes/xmcpp-def.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "xmcpp",
+        "path": "./snippets/xmcpp.code-snippets.json"
+      },
+      {
+        "language": "xmcpp-def",
+        "path": "./snippets/xmcpp-def.code-snippets.json"
+      }
+    ]
+  }
+}

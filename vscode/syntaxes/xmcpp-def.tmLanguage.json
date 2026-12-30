@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "xmcpp def",
+  "scopeName": "source.xmcpp-def",
+  "fileTypes": [
+    "def"
+  ],
+  "patterns": [
+    { "include": "source.xmcpp" }
+  ]
+}

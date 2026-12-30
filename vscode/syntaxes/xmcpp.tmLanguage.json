@@ -1,0 +1,307 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "xmcpp",
+  "scopeName": "source.xmcpp",
+  "fileTypes": [
+    "xmcpp"
+  ],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#preprocessor-define" },
+    { "include": "#preprocessor-conditional" },
+    { "include": "#preprocessor-import" },
+    { "include": "#template-string" },
+    { "include": "#double-quoted-string" },
+    { "include": "#char-literal" },
+    { "include": "#numeric" },
+    { "include": "#type-declaration" },
+    { "include": "#builtin-functions" },
+    { "include": "#control-keywords" },
+    { "include": "#import-keywords" },
+    { "include": "#modifier-keywords" },
+    { "include": "#type-keywords" },
+    { "include": "#boolean-constants" },
+    { "include": "#nil-constant" },
+    { "include": "#language-variables" },
+    { "include": "#predefined-constants" },
+    { "include": "#decorator" },
+    { "include": "#type-name" },
+    { "include": "#generic-call" },
+    { "include": "#function-call" },
+    { "include": "#member-access" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.xmcpp",
+          "match": "(//).*$",
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.xmcpp" }
+          }
+        },
+        {
+          "name": "comment.block.xmcpp",
+          "begin": "/\\*",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.comment.begin.xmcpp" }
+          },
+          "end": "\\*/",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.comment.end.xmcpp" }
+          }
+        }
+      ]
+    },
+    "preprocessor-define": {
+      "name": "meta.preprocessor.define.xmcpp",
+      "begin": "^\\s*(#)\\s*(define|const)\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.directive.xmcpp" },
+        "2": { "name": "keyword.control.directive.xmcpp" }
+      },
+      "end": "$",
+      "patterns": [
+        { "include": "#preprocessor-value" },
+        {
+          "name": "entity.name.constant.preprocessor.xmcpp",
+          "match": "[A-Za-z_]\\w*"
+        }
+      ]
+    },
+    "preprocessor-conditional": {
+      "name": "meta.preprocessor.conditional.xmcpp",
+      "begin": "^\\s*(#)\\s*(ifdef|ifndef|if|elif|else|endif)\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.directive.xmcpp" },
+        "2": { "name": "keyword.control.directive.xmcpp" }
+      },
+      "end": "$",
+      "patterns": [
+        { "include": "#preprocessor-value" },
+        {
+          "name": "support.function.preprocessor.xmcpp",
+          "match": "\\bdefined\\b"
+        },
+        {
+          "name": "variable.other.preprocessor.xmcpp",
+          "match": "[A-Za-z_]\\w*"
+        }
+      ]
+    },
+    "preprocessor-import": {
+      "name": "meta.preprocessor.import.xmcpp",
+      "begin": "^\\s*(#)\\s*(import)\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.directive.xmcpp" },
+        "2": { "name": "keyword.control.directive.xmcpp" }
+      },
+      "end": "$",
+      "patterns": [
+        { "include": "#double-quoted-string" },
+        { "include": "#comments" }
+      ]
+    },
+    "preprocessor-value": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#double-quoted-string" },
+        { "include": "#numeric" },
+        {
+          "name": "constant.language.predefined.xmcpp",
+          "match": "\\b(?:__XMCPP__|__VERSION__|__DEBUG__|__PLATFORM__|__ARCH__)\\b"
+        },
+        {
+          "name": "support.function.preprocessor.xmcpp",
+          "match": "\\bdefined\\b"
+        },
+        { "include": "#operators" }
+      ]
+    },
+    "template-string": {
+      "name": "string.quoted.backtick.xmcpp",
+      "begin": "`",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.template.begin.xmcpp" }
+      },
+      "end": "`",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.template.end.xmcpp" }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.xmcpp",
+          "match": "\\\\[`$\\\\]"
+        },
+        {
+          "name": "meta.embedded.interpolation.xmcpp",
+          "begin": "\\$\\{",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.interpolation.begin.xmcpp" }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.interpolation.end.xmcpp" }
+          },
+          "patterns": [
+            { "include": "$self" }
+          ]
+        }
+      ]
+    },
+    "double-quoted-string": {
+      "name": "string.quoted.double.xmcpp",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.xmcpp" }
+      },
+      "end": "\"|$",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.xmcpp" }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.xmcpp",
+          "match": "\\\\(?:[nrt\\\\'\"`$0]|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|u[0-9a-fA-F]{4})"
+        }
+      ]
+    },
+    "char-literal": {
+      "name": "string.quoted.single.xmcpp",
+      "begin": "'",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.xmcpp" }
+      },
+      "end": "'|$",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.xmcpp" }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.xmcpp",
+          "match": "\\\\(?:[nrt\\\\'\"`$0]|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|u[0-9a-fA-F]{4})"
+        }
+      ]
+    },
+    "numeric": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.xmcpp",
+          "match": "\\b0[xX][0-9a-fA-F](?:[0-9a-fA-F_]*[0-9a-fA-F])?(?:i128|u128|i64|u64|i32|u32|i16|u16|i8|u8|u|i)?\\b"
+        },
+        {
+          "name": "constant.numeric.binary.xmcpp",
+          "match": "\\b0[bB][01](?:[01_]*[01])?(?:i128|u128|i64|u64|i32|u32|i16|u16|i8|u8|u|i)?\\b"
+        },
+        {
+          "name": "constant.numeric.octal.xmcpp",
+          "match": "\\b0[oO][0-7](?:[0-7_]*[0-7])?(?:i128|u128|i64|u64|i32|u32|i16|u16|i8|u8|u|i)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.xmcpp",
+          "match": "\\b[0-9](?:[0-9_]*[0-9])?(?:\\.[0-9](?:[0-9_]*[0-9])?(?:[eE][+-]?[0-9](?:[0-9_]*[0-9])?)?|[eE][+-]?[0-9](?:[0-9_]*[0-9])?)\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.xmcpp",
+          "match": "\\b[0-9](?:[0-9_]*[0-9])?(?:i128|u128|i64|u64|i32|u32|i16|u16|i8|u8|u|i)?\\b"
+        }
+      ]
+    },
+    "type-declaration": {
+      "match": "\\b(struct|class|interface|enum|type)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": { "name": "storage.type.xmcpp" },
+        "2": { "name": "entity.name.type.xmcpp" }
+      }
+    },
+    "builtin-functions": {
+      "name": "support.function.builtin.xmcpp",
+      "match": "\\b(?:reflect|nameof|feature)\\b(?=\\s*\\()"
+    },
+    "control-keywords": {
+      "name": "keyword.control.xmcpp",
+      "match": "\\b(?:if|else|while|do|for|switch|case|default|break|continue|out|return|defer|try|catch|finally|throw|yield)\\b"
+    },
+    "import-keywords": {
+      "name": "keyword.control.import.xmcpp",
+      "match": "\\b(?:import|export|from|as)\\b"
+    },
+    "modifier-keywords": {
+      "name": "storage.modifier.xmcpp",
+      "match": "\\b(?:module|const|auto|static|public|protected|private|override|virtual|final|operator|where|async|await)\\b"
+    },
+    "type-keywords": {
+      "name": "storage.type.primitive.xmcpp",
+      "match": "\\b(?:void|bool|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|byte|char|f64|decimal|string|int|uint|array|vector|map|set|optional|unknown|error|Promise)\\b"
+    },
+    "boolean-constants": {
+      "name": "constant.language.boolean.xmcpp",
+      "match": "\\b(?:true|false)\\b"
+    },
+    "nil-constant": {
+      "name": "constant.language.nil.xmcpp",
+      "match": "\\bnil\\b"
+    },
+    "language-variables": {
+      "name": "variable.language.xmcpp",
+      "match": "\\b(?:this|super)\\b"
+    },
+    "predefined-constants": {
+      "name": "constant.language.predefined.xmcpp",
+      "match": "\\b(?:__XMCPP__|__VERSION__|__DEBUG__|__PLATFORM__|__ARCH__|__LINE__|__FUNC__|__CLASS__|__FILE__)\\b"
+    },
+    "decorator": {
+      "match": "(@)([A-Za-z_]\\w*)",
+      "captures": {
+        "1": { "name": "punctuation.decorator.xmcpp" },
+        "2": { "name": "entity.name.function.decorator.xmcpp" }
+      }
+    },
+    "type-name": {
+      "name": "entity.name.type.xmcpp",
+      "match": "\\b(?![A-Z0-9_]+\\b)[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "generic-call": {
+      "name": "entity.name.function.xmcpp",
+      "match": "\\b([A-Za-z_]\\w*)(?=<[^()]*>\\s*\\()"
+    },
+    "function-call": {
+      "name": "entity.name.function.xmcpp",
+      "match": "\\b([A-Za-z_]\\w*)\\s*(?=\\()"
+    },
+    "member-access": {
+      "name": "variable.other.member.xmcpp",
+      "match": "(?<=\\.)[A-Za-z_]\\w*"
+    },
+    "operators": {
+      "name": "keyword.operator.xmcpp",
+      "match": "(?:<<=|>>=|\\.\\.\\.|\\.\\.=|\\.\\.|::|:=|\\?\\.|\\?\\?|->|\\.\\*|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<|>>|[+\\-*/%&|^~!<>=?:])"
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.section.block.xmcpp",
+          "match": "[{}]"
+        },
+        {
+          "name": "punctuation.section.parens.xmcpp",
+          "match": "[()]"
+        },
+        {
+          "name": "punctuation.section.brackets.xmcpp",
+          "match": "[\\[\\]]"
+        },
+        {
+          "name": "punctuation.separator.xmcpp",
+          "match": "[,;]"
+        },
+        {
+          "name": "punctuation.accessor.xmcpp",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}
