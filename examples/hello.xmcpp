@@ -2,5 +2,5 @@
 // 最简单的 xmcpp 程序
 
 void main() {
-    println("hello xmcpp");
+    println("hello xmcpp， 我的第一个编译器！！！");
 }

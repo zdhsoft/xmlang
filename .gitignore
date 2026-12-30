@@ -1,2 +1,2 @@
-# Go language source tree (local reference copy; do not commit)
-gosrc/
+# Build outputs
+dist/

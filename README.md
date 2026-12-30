@@ -17,18 +17,107 @@
 
 ---
 
-## 快速开始（计划中）
+## 快速开始
+
+### 1. 环境准备
+
+- **Go**：1.22 及以上（当前使用 `go1.27.3 darwin/arm64`）
+- **Clang / LLVM**：用于把生成的 LLVM IR 编译为原生可执行文件  
+  推荐安装 Homebrew LLVM：
+  ```bash
+  brew install llvm
+  # clang 路径：/opt/homebrew/opt/llvm/bin/clang
+  ```
+  编译器会按以下顺序自动查找 clang：`/opt/homebrew/opt/llvm/bin/clang`、`/usr/local/opt/llvm/bin/clang`、`/usr/bin/clang`、以及 `PATH` 中的 `clang`。
+- **Go 依赖**：编译器使用 `github.com/zdhsoft/xmutilsgo/xm` 工具函数库，已在 `go.mod` 中声明，首次构建时自动下载（或执行 `go mod download`）。
+
+### 2. 生成编译器
+
+在仓库根目录执行：
 
 ```bash
-# 直接运行（类似 node）
-xmcpp src/app.xmcpp
+# 1) 编译并静态检查全部编译器包
+go build ./compiler/...
+go vet ./compiler/...
 
-# 编译（生成单一独立可执行文件，类似 go build）
-xmcpp build src/app.xmcpp
-
-# 交互模式
-xmcpp repl
+# 2) 生成编译器可执行文件 dist/xmcpp
+go build -o dist/xmcpp ./compiler/cmd/xmcpp
 ```
+
+生成后可验证版本：
+
+```bash
+./dist/xmcpp --version
+# xmcpp 0.1.0
+```
+
+### 3. 新编译器使用方法
+
+```bash
+# 直接编译并运行（类似 node）
+./dist/xmcpp examples/hello.xmcpp
+./dist/xmcpp run examples/hello.xmcpp [程序参数...]
+
+# 编译为独立可执行文件（默认输出到 dist/<文件名>）
+./dist/xmcpp build examples/hello.xmcpp
+./dist/xmcpp build examples/hello.xmcpp -o /tmp/hello_bin
+
+# 仅做类型检查
+./dist/xmcpp check examples/hello.xmcpp
+
+# 输出生成的 LLVM IR
+./dist/xmcpp --emit-llvm examples/hello.xmcpp
+
+# 查看帮助
+./dist/xmcpp --help
+```
+
+常用选项：
+
+| 选项 | 说明 |
+|------|------|
+| `-o <path>` | 指定输出可执行文件路径（`build` / `run`） |
+| `-O0` / `-O2` 等 | 指定 clang 优化级别，默认 `-O2` |
+| `-D NAME[=value]` | 定义编译期开关 |
+| `--feature=name` | 启用语言特性开关 |
+| `--emit-llvm` | 只输出 LLVM IR，不链接可执行文件 |
+| `--keep-temp` | 保留编译过程中的临时文件（IR 等） |
+| `--warnings-as-errors` | 将警告视为错误 |
+| `--help` / `-h` | 显示用法说明 |
+| `--version` / `-v` | 显示版本号 |
+
+### 4. 编译流程与运行要求
+
+编译流程为：`loader -> desugar -> checker -> monomorph -> codegen -> clang`。
+
+- 编译器会自动向上查找包含 `langlib/` 与 `compiler/runtime/runtime.c` 的仓库根目录，作为标准库与运行时源文件根路径。
+- 生成的可执行文件会链接运行时 `compiler/runtime/runtime.c` 与 Darwin 平台层 `compiler/runtime/syscall_darwin.c`（`-DXMCPP_RUNTIME_HAS_SYSCALL -lpthread -lm`），产物为独立 Mach-O 可执行文件。
+- 使用 `-o` 时输出到指定路径；未指定时 `build` 默认输出到 `dist/<入口文件名>`（无 `.xmcpp` 后缀），`run` 默认输出到系统临时目录。
+
+### 5. 运行示例
+
+```bash
+./dist/xmcpp run examples/hello.xmcpp
+# hello xmcpp
+
+./dist/xmcpp run examples/fibonacci.xmcpp
+# 55
+
+./dist/xmcpp run examples/console.xmcpp
+# hello xmcpp
+# sum=3
+# stdout tty=false
+# this goes to stdout
+# this goes to stderr
+```
+
+### 6. 交互模式
+
+```bash
+./dist/xmcpp repl
+```
+
+> 说明：`repl` 子命令当前尚未实现，会提示 `repl is not implemented yet`。
 
 ---
 
