@@ -38,7 +38,7 @@
 ```text
 import as from export
 struct class interface enum type
-const auto void bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 byte char f64 decimal string int uint
+const auto void bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 byte char f64 decimal string
 array vector map set optional unknown error nil true false
 if else while do for switch case default break continue out return
 defer try catch finally throw
@@ -47,7 +47,7 @@ operator where async await Promise yield
 reflect nameof
 ```
 
-`int` is an alias for `i32`; `uint` is an alias for `u32`.
+There is no `int` or `uint` type. Signed integers are `i8`/`i16`/`i32`/`i64`/`i128`; unsigned integers are `u8`/`u16`/`u32`/`u64`/`u128`. `bool` is a distinct boolean type.
 
 ### 2.4 Literals
 
@@ -73,7 +73,7 @@ A literal must fit its target type; otherwise it is a compile-time error.
 
 ```xmcpp
 string name = "xmcpp";
-int version = 1;
+i32 version = 1;
 string msg = `Hello ${name}, version ${version}`;
 string multi = `line1
 line2`;
@@ -123,7 +123,7 @@ The module system follows Node.js: each source file is a module, and visibility 
 Each `.xmcpp` file is a module. The module is identified by its file name or import path.
 
 ```xmcpp
-export int add(int a, int b) {
+export i32 add(i32 a, i32 b) {
     return a + b;
 }
 ```
@@ -151,10 +151,10 @@ import { add as addNum } from math;
 ### 3.3 Exports
 
 ```xmcpp
-export int add(int a, int b) { ... }
+export i32 add(i32 a, i32 b) { ... }
 export class User { ... }
 export enum Color { Red, Green, Blue }
-export const int MAX_SIZE = 100;
+export const i32 MAX_SIZE = 100;
 export { add, sub };
 ```
 
@@ -178,18 +178,18 @@ export { add, sub };
 | Type | Description | Example |
 |------|-------------|---------|
 | `bool` | Boolean | `true`, `false` |
-| `i8` `i16` `i32` `i64` `i128` | Signed integers (`i32` default; `int` alias for `i32`) | `42`, `42i8`, `42i64` |
-| `u8` `u16` `u32` `u64` `u128` | Unsigned integers (`u32`; `uint` alias for `u32`) | `42u`, `42u8` |
+| `i8` `i16` `i32` `i64` `i128` | Signed integers (`i32` is the default integer literal type) | `42`, `42i8`, `42i64` |
+| `u8` `u16` `u32` `u64` `u128` | Unsigned integers (`u32` default for `u` suffix) | `42u`, `42u8` |
 | `byte` | 8-bit unsigned byte | `byte(0xFF)` |
 | `char` | 32-bit Unicode code point | `'A'`, `'中'`, `'\u{1F600}'` |
 | `f64` | 64-bit IEEE-754 floating point (the only float type) | `3.14` |
 | `decimal` | Arbitrary-precision decimal | `decimal("0.1")` |
 | `string` | Immutable UTF-8 string with copy-on-write | `"hello"` |
-| `array<T, N>` | Fixed-size static array | `array<int, 4>{1, 2, 3, 4}` |
-| `vector<T>` | Dynamic array | `vector<int>{1, 2, 3}` |
-| `map<K, V>` | Hash map | `map<string, int>{}` |
-| `set<T>` | Hash set | `set<int>{1, 2, 3}` |
-| `optional<T>` | Optional value (value or empty) | `optional<int>{42}` |
+| `array<T, N>` | Fixed-size static array | `array<i32, 4>{1, 2, 3, 4}` |
+| `vector<T>` | Dynamic array | `vector<i32>{1, 2, 3}` |
+| `map<K, V>` | Hash map | `map<string, i32>{}` |
+| `set<T>` | Hash set | `set<i32>{1, 2, 3}` |
+| `optional<T>` | Optional value (value or empty) | `optional<i32>{42}` |
 | `unknown` | Dynamic type holding any value | `unknown x = 42;` |
 | `error` | Built-in error interface | see §10 |
 | `nil` | Empty reference value | `string s = nil;` |
@@ -197,8 +197,9 @@ export { add, sub };
 
 ### 4.2 Primitive Integer and Character Types
 
-- `int` / `uint` are aliases for `i32` / `u32`.
+- There is no `int` or `uint` type; use the fixed-width integer types.
 - Default integer literal type is `i32`.
+- `bool` is a distinct type with values `true` and `false`; it does not convert to or from integers.
 - Fixed-width integer arithmetic wraps modulo 2^N (two's complement) unless an operation explicitly checks overflow. Division/modulo by zero is a runtime error.
 - `byte` is an 8-bit unsigned byte used for binary data, file I/O, and network protocols.
 - `char` is a 32-bit Unicode code point; it can hold any Unicode scalar value.
@@ -210,8 +211,8 @@ auto b: i128 = 123456789012345678901234567890i128;
 auto c: byte = byte(0xFF);
 auto ch: char = '中';
 auto emoji: char = '\u{1F600}';
-int n = 7;              // int == i32
-uint u = 7u;            // uint == u32
+i32 n = 7;
+u32 u = 7u;
 ```
 
 ### 4.3 bool, f64, and decimal
@@ -241,13 +242,13 @@ println(c == decimal("0.3"));       // true
 Built-in string methods (v0.2):
 
 ```text
-length() -> int
-byte_length() -> int
-substring(start: int, length: int = -1) -> string
+length() -> i32
+byte_length() -> i32
+substring(start: i32, length: i32 = -1) -> string
 contains(sub: string) -> bool
 starts_with(prefix: string) -> bool
 ends_with(suffix: string) -> bool
-index_of(sub: string) -> int          // -1 if not found
+index_of(sub: string) -> i32          // -1 if not found
 split(sep: string) -> vector<string>
 trim() -> string
 to_lower() -> string
@@ -278,24 +279,24 @@ All arrays and collections are heap-allocated reference types with reference sem
 
 - Fixed size `N` known at compile time; size is part of the type.
 - Cannot grow or shrink; no `push`/`pop`.
-- `array<int, 4> a = {1, 2, 3, 4};` or `array<int, 4>{1, 2, 3, 4}`.
+- `array<i32, 4> a = {1, 2, 3, 4};` or `array<i32, 4>{1, 2, 3, 4}`.
 - Indexing `a[i]`; out-of-range is a runtime error.
 
 #### Dynamic Array (`vector<T>`)
 
 - Runtime-sized, reference-counted, heap-allocated.
-- Literals: `vector<int>{1, 2, 3}`, `vector<int> v = {1, 2, 3};`.
-- Methods: `push(v)`, `pop() -> T`, `size() -> int`, `resize(n)`, `clear()`, `contains(v) -> bool`, `map<U>(fn: (T) -> U) -> vector<U>`, `filter(fn: (T) -> bool) -> vector<T>`, `for_each(fn: (T) -> void)`, `clone() -> vector<T>`.
+- Literals: `vector<i32>{1, 2, 3}`, `vector<i32> v = {1, 2, 3};`.
+- Methods: `push(v)`, `pop() -> T`, `size() -> i32`, `resize(n)`, `clear()`, `contains(v) -> bool`, `map<U>(fn: (T) -> U) -> vector<U>`, `filter(fn: (T) -> bool) -> vector<T>`, `for_each(fn: (T) -> void)`, `clone() -> vector<T>`.
 - `pop()` on an empty vector is a runtime error.
 
 #### Map and Set
 
-- `map<K, V>`: `m[k]` returns the value (runtime error if missing); `get(k) -> optional<V>`; `insert(k, v)`; `contains(k) -> bool`; `remove(k)`; `size() -> int`; `clear()`. Keys must satisfy `Hashable` + `Equatable`. Iteration order is unspecified. Iterating yields entries with `.key` and `.value` (and can be destructured as `auto [k, v]`).
+- `map<K, V>`: `m[k]` returns the value (runtime error if missing); `get(k) -> optional<V>`; `insert(k, v)`; `contains(k) -> bool`; `remove(k)`; `size() -> i32`; `clear()`. Keys must satisfy `Hashable` + `Equatable`. Iteration order is unspecified. Iterating yields entries with `.key` and `.value` (and can be destructured as `auto [k, v]`).
 - `set<T>`: `insert(v)`, `contains(v)`, `remove(v)`, `size()`, `clear()`. Elements must satisfy `Hashable` + `Equatable`. Iteration order is unspecified.
-- `map`/`set` literals: `map<string, int>{{"a", 1}, {"b", 2}}`, `set<int>{1, 2, 3}`.
+- `map`/`set` literals: `map<string, i32>{{"a", 1}, {"b", 2}}`, `set<i32>{1, 2, 3}`.
 
 ```xmcpp
-vector<int> v = {1, 2, 3};
+vector<i32> v = {1, 2, 3};
 v.push(4);
 v.pop();
 println(v.size());                  // 3
@@ -303,7 +304,7 @@ for (auto x : v) {
     println(x);
 }
 
-map<string, int> m{{"a", 1}, {"b", 2}};
+map<string, i32> m{{"a", 1}, {"b", 2}};
 println(m["a"]);                    // 1
 println(m.contains("c"));           // false
 ```
@@ -313,9 +314,9 @@ println(m.contains("c"));           // false
 `optional<T>` is a built-in reference type holding either a value of type `T` or no value.
 
 ```xmcpp
-optional<int> a = optional<int>{42};
-optional<int> b = nil;              // empty
-optional<int> c{};                  // empty
+optional<i32> a = optional<i32>{42};
+optional<i32> b = nil;              // empty
+optional<i32> c{};                  // empty
 ```
 
 - `has_value() -> bool`; `value() -> T` (runtime error if empty); `value_or(default: T) -> T`.
@@ -330,14 +331,14 @@ optional<int> c{};                  // empty
 - `x.is<T>() -> bool`: check whether the dynamic type is `T`.
 - `x.as<T>() -> optional<T>`: returns the value as `optional<T>`; empty on type mismatch.
 - `T(x)`: explicit conversion; requires dynamic type to match, otherwise runtime error.
-- Use before operating: `if (x.is<int>()) { ... }` or `if (auto n = x.as<int>()) { ... }`.
+- Use before operating: `if (x.is<i32>()) { ... }` or `if (auto n = x.as<i32>()) { ... }`.
 - Useful for variadic arguments, reflection results, and dynamic data.
 
 ### 4.8 nil
 
 - `nil` represents "no object".
 - Only reference types can be `nil`: `string`, `vector`, `map`, `set`, `array`, `optional<T>`, `class` objects, interfaces, function references, closures, `Promise`, pointers.
-- Value types (`int`, `f64`, `byte`, `char`, `bool` and other fixed-width integers) cannot be `nil`. `decimal` is a reference type and can be `nil`.
+- Value types (`i32`, `f64`, `byte`, `char`, `bool` and other fixed-width integers) cannot be `nil`. `decimal` is a reference type and can be `nil`.
 - Comparing with `nil` checks whether the reference is empty.
 - Dereferencing or calling methods on `nil` is a runtime error.
 - `nil` is the zero value of all reference types.
@@ -351,7 +352,7 @@ enum Color {
     Blue
 };
 
-enum Status : int {
+enum Status : i32 {
     Ok = 0,
     NotFound = 404,
     Error = 500
@@ -361,10 +362,10 @@ enum Status : int {
 Rules:
 
 - Enum members are compile-time constants and cannot be assigned.
-- Underlying type defaults to `int` (`i32`); any integer type may be specified with `: Type`.
+- Underlying type defaults to `i32`; any integer type may be specified with `: Type`.
 - Without explicit values, members auto-increment from 0. Explicit values must be unique within the enum.
 - Access: `Color.Red`, `Status.NotFound`.
-- Conversion: `int(e)` returns the underlying integer value for `int`-backed enums; use `UnderlyingType(e)` for other underlying types.
+- Conversion: `i32(e)` returns the underlying integer value for `i32`-backed enums; use `UnderlyingType(e)` for other underlying types.
 - `.name()`: enum value returns the member name (`Color.Red.name() == "Red"`); enum type returns the type name (`Color.name() == "Color"`).
 - Iteration: `for (auto c : Color)` visits members in declaration order.
 - `switch` supports enum values; duplicate `case` values are a compile-time error.
@@ -376,14 +377,14 @@ Rules:
 Explicit conversion uses `TargetType(expr)`:
 
 ```xmcpp
-int i = 42;
+i32 i = 42;
 f64 f = f64(i);             // 42.0
 f64 x = 3.99;
-int y = int(x);             // 3 (truncates toward zero)
+i32 y = i32(x);             // 3 (truncates toward zero)
 string s = "123";
-int n = int(s);             // 123 (parses)
+i32 n = i32(s);             // 123 (parses)
 byte b = byte(255);
-int v = int(b);
+i32 v = i32(b);
 unknown u = "hello";
 string str = string(u);
 ```
@@ -394,7 +395,7 @@ Rules:
 - Numeric conversions follow truncation toward zero / standard rounding rules.
 - String ↔ number conversions parse or format; invalid parsing is a runtime error.
 - Conversion from `unknown` requires the dynamic type to match, otherwise runtime error.
-- Enum to integer uses `int(e)` / underlying type conversion.
+- Enum to integer uses `i32(e)` / underlying type conversion.
 - `bool` does not convert to/from numbers implicitly.
 
 ### 4.11 Equality, Copy, and Identity
@@ -423,12 +424,12 @@ x += expr;                // compound assignment
 name := expr;             // short variable declaration (new variable, type inferred)
 auto x = expr;            // equivalent explicit form
 auto x: Type = expr;      // explicit annotation
-const int N = 10;         // constant
+const i32 N = 10;         // constant
 ```
 
 - `:=` can only declare a new variable and infers the type from the right-hand side.
 - `const` values must be initialized at declaration and cannot be modified.
-- Initialization lists: `vector<int> v{1, 2, 3};`, `array<int, 4> a = {1, 2, 3, 4};`, `Point p{1.0, 2.0};`, `map<string, int> m{{"a", 1}, {"b", 2}};`.
+- Initialization lists: `vector<i32> v{1, 2, 3};`, `array<i32, 4> a = {1, 2, 3, 4};`, `Point p{1.0, 2.0};`, `map<string, i32> m{{"a", 1}, {"b", 2}};`.
 - Multiple assignment (`a = b = c`) is right-associative.
 
 ### 5.3 String Operations
@@ -440,7 +441,7 @@ const int N = 10;         // constant
 ### 5.4 Optional Chaining and Null Coalescing
 
 ```xmcpp
-auto len = user?.name?.length();     // optional<int>: empty if any link is nil
+auto len = user?.name?.length();     // optional<i32>: empty if any link is nil
 auto port = config.port ?? 8080;     // default when left side is nil
 auto name = user?.name ?? "anonymous";
 
@@ -468,8 +469,8 @@ for (auto i : 0..=10) { ... }        // 0..10 (inclusive)
 ### 5.6 Spread Operator
 
 ```xmcpp
-auto v1 = vector<int>{1, 2, 3};
-auto v2 = vector<int>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
+auto v1 = vector<i32>{1, 2, 3};
+auto v2 = vector<i32>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
 
 void log(...args);
 log(...v1);                            // expand as arguments
@@ -482,21 +483,21 @@ log(...v1);                            // expand as arguments
 ### 5.7 Lambdas
 
 ```xmcpp
-auto add = [](int a, int b) {
+auto add = [](i32 a, i32 b) {
     return a + b;
 };
 
-auto mul = [](int a, int b) -> int {
+auto mul = [](i32 a, i32 b) -> i32 {
     return a * b;
 };
 
 auto factor = 10;
-auto scale = [&factor](int x) {
+auto scale = [&factor](i32 x) {
     return x * factor;
 };
 
-auto nums = vector<int>{1, 2, 3, 4, 5};
-auto doubled = nums.map([](int x) { return x * 2; });
+auto nums = vector<i32>{1, 2, 3, 4, 5};
+auto doubled = nums.map([](i32 x) { return x * 2; });
 ```
 
 Syntax:
@@ -513,17 +514,17 @@ Syntax:
 ### 5.8 Function References and Member Function References
 
 ```xmcpp
-int add(int a, int b) {
+i32 add(i32 a, i32 b) {
     return a + b;
 }
 
 class Counter {
 public:
-    Counter(int v) : value(v) {}
-    int get() { return value; }
-    void add(int n) { value += n; }
+    Counter(i32 v) : value(v) {}
+    i32 get() { return value; }
+    void add(i32 n) { value += n; }
 private:
-    int value;
+    i32 value;
 };
 
 void main() {
@@ -591,7 +592,7 @@ void main() {
 ### 5.11 nameof
 
 ```xmcpp
-const int MAX_SIZE = 100;
+const i32 MAX_SIZE = 100;
 string name = nameof(MAX_SIZE);       // "MAX_SIZE"
 ```
 
@@ -630,7 +631,7 @@ Condition declaration:
 
 ```xmcpp
 unknown x = get_something();
-if (auto n = x.as<int>()) {       // n is the unwrapped int; true iff optional has a value
+if (auto n = x.as<i32>()) {       // n is the unwrapped i32; true iff optional has a value
     println(n);
 }
 ```
@@ -648,7 +649,7 @@ do {
     ...
 } while (cond);
 
-for (int i = 0; i < 10; i++) {
+for (i32 i = 0; i < 10; i++) {
     if (i == 5) continue;
     if (i == 8) break;
     println(i);
@@ -723,7 +724,7 @@ void no_value() {
     return;
 }
 
-[int, error] divide(int a, int b) {
+[i32, error] divide(i32 a, i32 b) {
     if (b == 0) return [0, Error("div by zero")];
     return [a / b, nil];
 }
@@ -745,7 +746,7 @@ void main() {
 ### 6.8 Destructuring
 
 ```xmcpp
-auto [a, b, c] = vector<int>{1, 2, 3};   // by position
+auto [a, b, c] = vector<i32>{1, 2, 3};   // by position
 auto [x, y] = Point{10, 20};             // struct fields in declaration order
 auto {name, age} = user;                 // object destructuring by field name
 ```
@@ -786,8 +787,8 @@ Rules:
 ### 6.10 main Entry Point
 
 - Execution starts at `main` in the selected entry module.
-- Allowed signatures: `void main()`, `int main()`, and `async void main()` / `async int main()`. `main` may use `await` directly (it runs as a fiber entry).
-- `int main()` returns the process exit code (0 = success, non-zero = failure).
+- Allowed signatures: `void main()`, `i32 main()`, and `async void main()` / `async i32 main()`. `main` may use `await` directly (it runs as a fiber entry).
+- `i32 main()` returns the process exit code (0 = success, non-zero = failure).
 - Command-line arguments are available via `std.env.args() -> vector<string>`.
 - Multiple files may define `main`, but the entry module must be selected explicitly when more than one exists (see requirements §16.3).
 
@@ -796,11 +797,11 @@ Rules:
 ### 7.1 Function Declaration and Overloading
 
 ```xmcpp
-int add(int a, int b) {
+i32 add(i32 a, i32 b) {
     return a + b;
 }
 
-void print(int x) { println(`int: ${x}`); }
+void print(i32 x) { println(`i32: ${x}`); }
 void print(string s) { println(`string: ${s}`); }
 void print(f64 x) { println(`f64: ${x}`); }
 ```
@@ -822,8 +823,8 @@ void log(string level, ...args) {
     }
 }
 
-int sum(...nums) {
-    int total = 0;
+i32 sum(...nums) {
+    i32 total = 0;
     for (auto n : nums) {
         total += n;
     }
@@ -833,7 +834,7 @@ int sum(...nums) {
 void main() {
     log("info", "hello", 42, 3.14);
     auto s = sum(1, 2, 3, 4);       // 10
-    auto v = vector<int>{1, 2, 3};
+    auto v = vector<i32>{1, 2, 3};
     auto t = sum(...v);             // 6, using spread
 }
 ```
@@ -878,28 +879,28 @@ void main() {
 ```xmcpp
 class Counter {
 public:
-    Counter(int v) : value(v) {}
+    Counter(i32 v) : value(v) {}
     Counter() : value(0) {}
 
-    int get() const { return value; }
-    void add(int n) { value += n; }
+    i32 get() const { return value; }
+    void add(i32 n) { value += n; }
 
 private:
-    int value;
+    i32 value;
 };
 ```
 
 - `Counter(10)` and `Counter{10}` both call the matching constructor. If no constructor is declared, an implicit zero-argument constructor initializes fields to their defaults.
 - Constructors can be overloaded. Initializer lists run in declaration order of the fields.
 - Destructor syntax: `~ClassName() { ... }`; it runs when the object's reference count reaches zero, before memory is released.
-- Field default initializers are allowed: `int count = 0;`.
+- Field default initializers are allowed: `i32 count = 0;`.
 
 ### 8.3 Access Control, this, static, and const
 
 - `public`: accessible anywhere; `protected`: accessible in the class and derived classes; `private`: accessible only within the class.
 - `this` is a pointer to the current object (`this->field`, `this->method()`); inside a method, `this->` may be omitted.
-- `static` members/methods belong to the type, not an instance: `static int count = 0;`, `static int get_count() { return count; }`. Static methods have no `this`.
-- A member function marked `const` (e.g. `int get() const`) cannot modify fields and can be called on a `const` reference/pointer.
+- `static` members/methods belong to the type, not an instance: `static i32 count = 0;`, `static i32 get_count() { return count; }`. Static methods have no `this`.
+- A member function marked `const` (e.g. `i32 get() const`) cannot modify fields and can be called on a `const` reference/pointer.
 - Interfaces and reflection may access private members only through their documented mechanisms; normal code must respect access control.
 
 ### 8.4 Inheritance and Virtual Dispatch
@@ -1046,7 +1047,7 @@ Built-in constraints (v0.2):
 ```xmcpp
 // Built-in interface (compiler-provided; do not redeclare):
 interface error {
-    int code();
+    i32 code();
     string message();
 };
 ```
@@ -1058,7 +1059,7 @@ interface error {
 class Error : error {
 public:
     Error(string message) : msg(message) {}
-    int code() override { return 0; }
+    i32 code() override { return 0; }
     string message() override { return msg; }
 private:
     string msg;
@@ -1161,7 +1162,7 @@ TypeInfo:
   name() -> string
   kind() -> string                     // "struct" | "class" | "interface" | "enum" | "builtin"
   is_struct() / is_class() / is_interface() / is_enum() / is_builtin() -> bool
-  field_count() -> int
+  field_count() -> i32
   fields() -> vector<FieldInfo>
   field(name: string) -> FieldInfo | nil
   methods() -> vector<MethodInfo>
@@ -1200,7 +1201,7 @@ Rules:
 ```xmcpp
 struct User {
     string name  `json:"name" xml:"user_name"`;
-    int    age   `json:"age"`;
+    i32    age   `json:"age"`;
     string email `json:"email,omitempty"`;
 };
 
@@ -1209,7 +1210,7 @@ public:
     string id    `db:"product_id" json:"id"`;
     f64    price `json:"price"`;
 private:
-    int    stock `json:"-"`;          // "-" means ignored by json
+    i32    stock `json:"-"`;          // "-" means ignored by json
 };
 
 void main() {
@@ -1234,12 +1235,12 @@ void main() {
 void old_function() {}
 
 @inline
-int fast_add(int a, int b) {
+i32 fast_add(i32 a, i32 b) {
     return a + b;
 }
 
 @route("/api/user")
-string get_user(int id) {
+string get_user(i32 id) {
     return "user";
 }
 
@@ -1247,7 +1248,7 @@ string get_user(int id) {
 class User {
 public:
     string name;
-    int age;
+    i32 age;
 };
 
 class Config {
@@ -1256,7 +1257,7 @@ public:
     string host;
 
     @default(8080)
-    int port;
+    i32 port;
 };
 
 void main() {
@@ -1377,7 +1378,7 @@ These definitions may be used in conditional compilation (`#ifdef __DEBUG__`, `#
 
 | Identifier | Replaced with | Type |
 |------------|---------------|------|
-| `__LINE__` | Current source line number | `int` |
+| `__LINE__` | Current source line number | `i32` |
 | `__FUNC__` | Current function name (with concrete type args for generics) | `string` |
 | `__CLASS__` | Current class name (with concrete type args for generic classes) | `string` |
 | `__FILE__` | Current source file name | `string` |
@@ -1386,7 +1387,7 @@ Rules:
 
 - In ordinary functions, `__FUNC__` is the function name.
 - In generic functions, `__FUNC__` is `name<arg1, arg2, ...>`, e.g. `process<i32>`, `max<i32, i64>`.
-- In generic classes, `__CLASS__` is `Name<arg1, arg2, ...>`, e.g. `Box<i32>`, `Map<string, int>`.
+- In generic classes, `__CLASS__` is `Name<arg1, arg2, ...>`, e.g. `Box<i32>`, `Map<string, i32>`.
 - Type arguments appear in declaration order, separated by `, `.
 - `__CLASS__` is the empty string `""` outside a class/struct member.
 - Values are determined after instantiation; each concrete type combination has its own value.
@@ -1411,13 +1412,13 @@ From highest to lowest (higher priority cannot be overridden by lower priority):
 - xmcpp supports **Go-style explicit pointers**:
 
 ```xmcpp
-int x = 10;
-int* p = &x;              // take address
+i32 x = 10;
+i32* p = &x;              // take address
 println(*p);              // 10
 *p = 20;
 println(x);               // 20
 
-int* q = nil;
+i32* q = nil;
 if (q == nil) { println("q is nil"); }
 
 struct Point { f64 x; f64 y; };
@@ -1483,20 +1484,20 @@ All function parameters are passed by value:
 ```xmcpp
 class Counter {
 public:
-    Counter(int v) : value(v) {}
-    void add(int n) { value += n; }
-    int get() const { return value; }
+    Counter(i32 v) : value(v) {}
+    void add(i32 n) { value += n; }
+    i32 get() const { return value; }
 private:
-    int value;
+    i32 value;
 };
 
-void modify_int(int x) { x = 100; }
+void modify_int(i32 x) { x = 100; }
 void modify_string(string s) { s = "changed"; }
 void modify_object(Counter c) { c.add(10); }
-void modify_via_pointer(int* p) { *p = 100; }
+void modify_via_pointer(i32* p) { *p = 100; }
 
 void main() {
-    int a = 1;
+    i32 a = 1;
     modify_int(a);              // a remains 1
 
     string s = "hello";
@@ -1516,7 +1517,7 @@ void main() {
 xmcpp has no `spawn`; concurrency is expressed with `async`/`await` and `Promise`, Node.js style.
 
 ```xmcpp
-async string fetch_user(int id) {
+async string fetch_user(i32 id) {
     auto data = await http.get("/user/" + string(id));
     return data.body;
 }
@@ -1580,13 +1581,13 @@ async void main() {
 - The scheduler picks ready fibers and runs them on available worker threads.
 
 ```xmcpp
-async void task(int n) {
+async void task(i32 n) {
     println(`running task ${n}`);
 }
 
 async void main() {
     auto tasks = vector<Promise<void>>{};
-    for (int i = 0; i < 1000; i++) {
+    for (i32 i = 0; i < 1000; i++) {
         tasks.push(task(i));
     }
     for (auto p : tasks) {
@@ -1623,7 +1624,7 @@ source.xmcpp → LLVM IR (.ll) → llc → object → link (static xmcpp runtime
 
 ## 16. Standard Library Overview
 
-The default library sources live in `langlib/` (the xmcpp counterpart of Go's `src/` tree). Modules are imported with `std.<name>` and resolve to that tree. Used library code is statically linked into the standalone executable.
+The default library sources live in `langlib/` (the xmcpp counterpart of Go's `src/` tree) and are written entirely in xmcpp, converted from the corresponding Go standard library sources. Modules are imported with `std.<name>` and resolve to that tree. Used library code is statically linked into the standalone executable.
 
 | Module | Contents |
 |--------|----------|
@@ -1635,7 +1636,7 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 | `std.collections` | `sort`, `reverse`, `find`, etc. |
 | `std.json` | `to_json(value) -> string`, `from_json<T>(text) -> T` using reflection and field tags |
 | `std.http` | `http.get(url) -> Promise<Response>` (response has `.status`, `.body`); planned/optional in v0.2 |
-| `std.env` | `args() -> vector<string>`, `exit(code: int)` |
+| `std.env` | `args() -> vector<string>`, `exit(code: i32)` |
 | `std.error` | `Error`, `IoError` |
 
 - `print` / `println` / `eprintln` are prelude names: programs may call them without importing `std.io`. Explicit `import std.io` or `import std.console` is also supported.

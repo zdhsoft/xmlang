@@ -72,7 +72,7 @@
 ## Phase 4：LLVM IR 生成（6-9 天）
 
 - [ ] 接入 LLVM（或生成文本 IR）
-- [ ] 生成 `main` 函数（`void main()` / `int main()`）
+- [ ] 生成 `main` 函数（`void main()` / `i32 main()`）
 - [ ] 支持 `println`（调用运行时）
 - [ ] 支持整数、浮点、布尔、字符、字符串、枚举运算
 - [ ] 引用类型布局（引用计数头）与分配/释放
@@ -116,7 +116,7 @@ void main() {
 7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）
 8. 反射、装饰器、字段 tag 与 `std.json`
 9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）
-10. 标准库（源码在 `langlib/`：`std.io`、`std.console`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.env` 等；控制台已提供参考实现）
+10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现：`std.io`、`std.console`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.env` 等）
 11. REPL
 12. 工具链完善（`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`xmcpp.toml`）
 

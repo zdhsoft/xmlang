@@ -74,7 +74,7 @@ auto x: Type = expr;
 显式写出变量类型：
 
 ```xmcpp
-int count = 0;
+i32 count = 0;
 ```
 
 **示例**
@@ -86,7 +86,7 @@ struct Point {
 };
 
 void main() {
-    auto count = 0;                 // 推断为 int
+    auto count = 0;                 // 推断为 i32
     auto name = "xmcpp";            // 推断为 string
     auto p = Point{1.0, 2.0};       // 推断为 Point
     auto a: i32 = 42;               // 也可以同时显式标注类型
@@ -153,7 +153,7 @@ const Type NAME = expr;
 **示例**
 
 ```xmcpp
-const int MAX_SIZE = 100;
+const i32 MAX_SIZE = 100;
 const string APP_NAME = "xmcpp";
 const f64 PI = 3.141592653589793;
 const Color DEFAULT_COLOR = Color.Blue;
@@ -191,7 +191,7 @@ Type var = {...};
 不使用初始化列表时，需要先声明变量再逐个赋值或 `push`：
 
 ```xmcpp
-vector<int> v;
+vector<i32> v;
 v.push(1);
 v.push(2);
 v.push(3);
@@ -206,10 +206,10 @@ struct Point {
 };
 
 void main() {
-    vector<int> v{1, 2, 3, 4};
-    array<int, 4> a = {1, 2, 3, 4};
+    vector<i32> v{1, 2, 3, 4};
+    array<i32, 4> a = {1, 2, 3, 4};
     Point p{1.0, 2.0};
-    map<string, int> m{{"a", 1}, {"b", 2}};
+    map<string, i32> m{{"a", 1}, {"b", 2}};
 
     auto p2 = Point{1.0, 2.0};
     println(`${v.size()} ${a[0]} ${p.x} ${m["a"]} ${p2.y}`);
@@ -221,7 +221,7 @@ void main() {
 - 用花括号直接给出聚合类型或容器的初值。
 - `struct` 的初始化列表按字段声明顺序对应字段。
 - `map` 使用键值对列表 `{{k1, v1}, {k2, v2}}` 初始化。
-- 可省略 `=`（`Point p{...}`）或保留 `=`（`array<int, 4> a = {...}`）。
+- 可省略 `=`（`Point p{...}`）或保留 `=`（`array<i32, 4> a = {...}`）。
 - 参考：`requirements.md` §19.9；`language-spec.md` §5.2、§8.1。
 
 ---
@@ -241,7 +241,7 @@ if (auto n = expr) {
 ```xmcpp
 unknown x = get_something();
 
-if (auto n = x.as<int>()) {
+if (auto n = x.as<i32>()) {
     println(n);
 }
 ```
@@ -290,7 +290,7 @@ void check(string user, error err) {
 
 - 引用类型（`string`、对象、接口、指针等）可以直接放在条件中判断是否为空。
 - `if (x)` 等价于 `if (x != nil)`；`if (!x)` 等价于 `if (x == nil)`。
-- 仅适用于可以为 `nil` 的引用类型；值类型（`int`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
+- 仅适用于可以为 `nil` 的引用类型；值类型（`i32`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
 - 参考：`requirements.md` §19.8；`language-spec.md` §6.2、§4.8。
 
 ---
@@ -323,7 +323,7 @@ struct Point {
 };
 
 void main() {
-    auto [a, b, c] = vector<int>{1, 2, 3};
+    auto [a, b, c] = vector<i32>{1, 2, 3};
     auto [x, y] = Point{10, 20};       // 按字段顺序
 
     println(a + b + c);                // 6
@@ -352,7 +352,7 @@ auto {name, age} = obj;
 ```xmcpp
 struct User {
     string name;
-    int age;
+    i32 age;
 };
 
 void main() {
@@ -385,7 +385,7 @@ auto [r1, r2, ...] = func(实参列表);
 **示例**
 
 ```xmcpp
-[int, error] divide(int a, int b) {
+[i32, error] divide(i32 a, i32 b) {
     if (b == 0) {
         return [0, Error("div by zero")];
     }
@@ -435,7 +435,7 @@ void main() {
 ```xmcpp
 void main() {
     string name = "xmcpp";
-    int version = 1;
+    i32 version = 1;
 
     string msg = `Hello ${name}, version ${version}`;
     println(msg);                         // "Hello xmcpp, version 1"
@@ -513,15 +513,15 @@ obj?.method()
 
 ```xmcpp
 auto len = user != nil
-    ? (user.name != nil ? optional<int>{user.name.length()} : optional<int>{})
-    : optional<int>{};
+    ? (user.name != nil ? optional<i32>{user.name.length()} : optional<i32>{})
+    : optional<i32>{};
 ```
 
 **示例**
 
 ```xmcpp
 void main() {
-    auto len = user?.name?.length();   // 任一环为 nil，结果为空的 optional<int>
+    auto len = user?.name?.length();   // 任一环为 nil，结果为空的 optional<i32>
 
     if (len) {
         println(len.value());
@@ -588,7 +588,7 @@ void main() {
 **等价写法**
 
 ```xmcpp
-auto v2 = vector<int>{};
+auto v2 = vector<i32>{};
 for (auto x : v1) v2.push(x);
 v2.push(4);
 v2.push(5);
@@ -600,8 +600,8 @@ v2.push(5);
 void log(...args);
 
 void main() {
-    auto v1 = vector<int>{1, 2, 3};
-    auto v2 = vector<int>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
+    auto v1 = vector<i32>{1, 2, 3};
+    auto v2 = vector<i32>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
 
     log(...v1);                           // 展开为多个实参传入
 
@@ -667,17 +667,17 @@ TargetType(expr)
 
 ```xmcpp
 void main() {
-    int i = 42;
+    i32 i = 42;
     f64 f = f64(i);                   // 42.0
 
     f64 x = 3.99;
-    int y = int(x);                   // 3（截断）
+    i32 y = i32(x);                   // 3（截断）
 
     string s = "123";
-    int n = int(s);                   // 123（解析）
+    i32 n = i32(s);                   // 123（解析）
 
     byte b = byte(255);
-    int v = int(b);
+    i32 v = i32(b);
 
     unknown u = "hello";
     string str = string(u);           // 从 unknown 转换
@@ -689,7 +689,7 @@ void main() {
 **规则**
 
 - 转换是显式的：`TargetType(expr)`。
-- 数值转换遵循常见的截断/舍入规则（示例中 `int(3.99)` 为 `3`）。
+- 数值转换遵循常见的截断/舍入规则（示例中 `i32(3.99)` 为 `3`）。
 - 字符串与数字之间进行解析或格式化。
 - 从 `unknown` 转换时要求动态类型匹配，否则产生运行时错误。
 - 不相关类型之间不会隐式转换。
@@ -712,8 +712,8 @@ x.as<T>()      // 取出/转换为 T
 void main() {
     unknown x = 42;
 
-    if (x.is<int>()) {
-        int n = x.as<int>();
+    if (x.is<i32>()) {
+        i32 n = x.as<i32>();
         println(n);                   // 42
     }
 
@@ -724,7 +724,7 @@ void main() {
 
     // 结合 if 条件声明
     x = 100;
-    if (auto n = x.as<int>()) {
+    if (auto n = x.as<i32>()) {
         println(n);                   // 100
     }
 }
@@ -755,18 +755,18 @@ void main() {
 ```xmcpp
 void main() {
     // 基本 lambda
-    auto add = [](int a, int b) {
+    auto add = [](i32 a, i32 b) {
         return a + b;
     };
 
     // 显式返回类型
-    auto mul = [](int a, int b) -> int {
+    auto mul = [](i32 a, i32 b) -> i32 {
         return a * b;
     };
 
     // 按引用捕获
     auto factor = 10;
-    auto scale = [&factor](int x) {
+    auto scale = [&factor](i32 x) {
         return x * factor;
     };
 
@@ -775,8 +775,8 @@ void main() {
     println(scale(5));                // 50
 
     // 作为参数传给容器方法
-    auto nums = vector<int>{1, 2, 3, 4, 5};
-    auto doubled = nums.map([](int x) { return x * 2; });
+    auto nums = vector<i32>{1, 2, 3, 4, 5};
+    auto doubled = nums.map([](i32 x) { return x * 2; });
     println(doubled.size());
 }
 ```
@@ -815,14 +815,14 @@ struct Point {
 };
 
 void main() {
-    int x = 10;
-    int* p = &x;                      // 取地址
+    i32 x = 10;
+    i32* p = &x;                      // 取地址
     println(*p);                      // 10
 
     *p = 20;
     println(x);                       // 20
 
-    int* q = nil;
+    i32* q = nil;
     if (q == nil) {
         println("q is nil");
     }
@@ -860,17 +860,17 @@ void main() {
 **示例**
 
 ```xmcpp
-int add(int a, int b) {
+i32 add(i32 a, i32 b) {
     return a + b;
 }
 
 class Counter {
 public:
-    Counter(int v) : value(v) {}
-    int get() { return value; }
-    void add(int n) { value += n; }
+    Counter(i32 v) : value(v) {}
+    i32 get() { return value; }
+    void add(i32 n) { value += n; }
 private:
-    int value;
+    i32 value;
 };
 
 void main() {
@@ -948,7 +948,7 @@ void main() {
 - 可定义为成员函数或自由函数。
 - 至少有一个操作数必须是用户定义类型。
 - 支持算术、比较、赋值、下标、函数调用、自增/自减等大多数 C++ 运算符。
-- 内置类型（`int`、`f64`、`string` 等）上的运算符行为不可改变。
+- 内置类型（`i32`、`f64`、`string` 等）上的运算符行为不可改变。
 - 重载决议尽量遵循 C++ 规则。
 - 来源：`language-spec.md` §5.9。
 
@@ -967,7 +967,7 @@ nil
 ```xmcpp
 void main() {
     string s = nil;
-    vector<int> v = nil;
+    vector<i32> v = nil;
 
     if (s == nil) {
         println("s is nil");
@@ -977,7 +977,7 @@ void main() {
     s = nil;                          // 清空引用
     println(s == nil);                // true
 
-    int* p = nil;
+    i32* p = nil;
     if (p == nil) {
         println("p is nil");
     }
@@ -988,7 +988,7 @@ void main() {
 
 - `nil` 表示“没有对象”。
 - 只有引用类型可以为 `nil`：`string`、`vector`、`map`、`set`、`array`、`optional<T>`、`decimal`、`unknown`、`class` 对象、接口、函数引用、`Promise`、指针等。
-- 值类型（`int`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
+- 值类型（`i32`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
 - 与 `nil` 比较用于检查引用是否为空。
 - 对 `nil` 引用解引用或调用方法会产生运行时错误。
 - `nil` 是所有引用类型的零值。
@@ -1009,7 +1009,7 @@ for (auto x : container) { ... }
 **等价写法**
 
 ```xmcpp
-for (int i = 0; i < container.size(); i++) {
+for (i32 i = 0; i < container.size(); i++) {
     auto x = container[i];
     // ...
 }
@@ -1019,7 +1019,7 @@ for (int i = 0; i < container.size(); i++) {
 
 ```xmcpp
 void main() {
-    auto nums = vector<int>{1, 2, 3, 4};
+    auto nums = vector<i32>{1, 2, 3, 4};
 
     for (auto x : nums) {
         println(x);
@@ -1057,7 +1057,7 @@ enum Color {
     Blue
 };
 
-enum Status : int {
+enum Status : i32 {
     Ok = 0,
     NotFound = 404,
     Error = 500
@@ -1070,7 +1070,7 @@ void main() {
 
     for (auto s : Status) {
         println(s);                   // 依次输出 Ok, NotFound, Error
-        println(int(s));              // 0, 404, 500
+        println(i32(s));              // 0, 404, 500
     }
 }
 ```
@@ -1080,7 +1080,7 @@ void main() {
 - 支持指定枚举底层类型和显式值。
 - 枚举成员是编译期常量，不可赋值修改。
 - `for (auto x : EnumName)` 遍历该枚举的全部成员。
-- 可通过 `int(enum_value)` 转换为底层整数。
+- 可通过 `i32(enum_value)` 转换为底层整数。
 - 也可通过反射获取枚举信息。
 - 来源：`requirements.md` §3.3。
 
@@ -1102,7 +1102,7 @@ void main() {
 **示例**
 
 ```xmcpp
-void process(int x) {
+void process(i32 x) {
     {
         if (x < 0) {
             println("invalid");
@@ -1358,7 +1358,7 @@ auto v = await p;            // 等待结果
 **示例**
 
 ```xmcpp
-async string fetch_user(int id) {
+async string fetch_user(i32 id) {
     auto data = await http.get(`/user/${id}`);
     return data.body;
 }
@@ -1413,10 +1413,10 @@ void log(string level, ...args) {
     }
 }
 
-int sum(...nums) {
-    // 若所有实参都是 int，则 nums 为 vector<int>；
+i32 sum(...nums) {
+    // 若所有实参都是 i32，则 nums 为 vector<i32>；
     // 否则为 vector<unknown>
-    int total = 0;
+    i32 total = 0;
     for (auto n : nums) {
         total += n;
     }
@@ -1429,7 +1429,7 @@ void main() {
     auto s = sum(1, 2, 3, 4);         // 10
     println(s);
 
-    auto v = vector<int>{1, 2, 3};
+    auto v = vector<i32>{1, 2, 3};
     auto t = sum(...v);               // 结合扩展运算符展开传入
     println(t);                       // 6
 }
@@ -1451,7 +1451,7 @@ void main() {
 **语法**
 
 ```xmcpp
-void print(int x) { ... }
+void print(i32 x) { ... }
 void print(string s) { ... }
 void print(f64 x) { ... }
 ```
@@ -1459,8 +1459,8 @@ void print(f64 x) { ... }
 **示例**
 
 ```xmcpp
-void print(int x) {
-    println("int: " + string(x));
+void print(i32 x) {
+    println("i32: " + string(x));
 }
 
 void print(string s) {
@@ -1472,7 +1472,7 @@ void print(f64 x) {
 }
 
 void main() {
-    print(42);                        // 调用 print(int)
+    print(42);                        // 调用 print(i32)
     print("hello");                   // 调用 print(string)
     print(3.14);                      // 调用 print(f64)
 }
@@ -1597,7 +1597,7 @@ nameof(标识符)
 **示例**
 
 ```xmcpp
-const int MAX_SIZE = 100;
+const i32 MAX_SIZE = 100;
 const string APP_NAME = "xmcpp";
 
 void main() {
@@ -1632,7 +1632,7 @@ FieldType field_name `key:"value" key2:"value2"`;
 ```xmcpp
 struct User {
     string name  `json:"name" xml:"user_name"`;
-    int    age   `json:"age"`;
+    i32    age   `json:"age"`;
     string email `json:"email,omitempty"`;
 };
 
@@ -1641,7 +1641,7 @@ public:
     string id    `db:"product_id" json:"id"`;
     f64    price `json:"price"`;
 private:
-    int    stock `json:"-"`;          // "-" 表示被 json 忽略
+    i32    stock `json:"-"`;          // "-" 表示被 json 忽略
 };
 
 void main() {
@@ -1683,12 +1683,12 @@ void old_function() {
 }
 
 @inline
-int fast_add(int a, int b) {
+i32 fast_add(i32 a, i32 b) {
     return a + b;
 }
 
 @route("/api/user")
-string get_user(int id) {
+string get_user(i32 id) {
     return "user";
 }
 
@@ -1696,7 +1696,7 @@ string get_user(int id) {
 class User {
 public:
     string name;
-    int age;
+    i32 age;
 };
 
 class Config {
@@ -1705,7 +1705,7 @@ public:
     string host;
 
     @default(8080)
-    int port;
+    i32 port;
 };
 
 void main() {
@@ -1753,11 +1753,11 @@ struct Point {
 
 class Counter {
 public:
-    Counter(int v) : value(v) {}
-    int get() { return value; }
-    void add(int n) { value += n; }
+    Counter(i32 v) : value(v) {}
+    i32 get() { return value; }
+    void add(i32 n) { value += n; }
 private:
-    int value;
+    i32 value;
 };
 
 void main() {
@@ -1788,7 +1788,7 @@ void main() {
     }
 
     cinfo.call("add", 5);
-    println(cinfo.call<int>("get"));  // 5
+    println(cinfo.call<i32>("get"));  // 5
 }
 ```
 
@@ -1843,7 +1843,7 @@ import { add as addNum } from math;
 import { readFile } from std.fs;
 
 // 导出
-export int add(int a, int b) {
+export i32 add(i32 a, i32 b) {
     return a + b;
 }
 
@@ -1858,7 +1858,7 @@ export enum Color {
     Blue
 };
 
-export const int MAX_SIZE = 100;
+export const i32 MAX_SIZE = 100;
 
 export { add, sub };
 ```
@@ -2005,7 +2005,7 @@ __FILE__
 ```xmcpp
 void foo() {
     println(__FUNC__);                // "foo"
-    println(__LINE__);                // 当前行号（int）
+    println(__LINE__);                // 当前行号（i32）
     println(__FILE__);                // 当前源文件名
 }
 
@@ -2035,14 +2035,14 @@ void main() {
 
 | 标识符 | 替换为 | 类型 |
 |--------|--------|------|
-| `__LINE__` | 当前源文件行号 | `int` |
+| `__LINE__` | 当前源文件行号 | `i32` |
 | `__FUNC__` | 当前函数名 | `string` |
 | `__CLASS__` | 当前类名 | `string` |
 | `__FILE__` | 当前源文件名 | `string` |
 
 - 普通函数中 `__FUNC__` 为函数名。
 - 模板函数中 `__FUNC__` 为 `函数名<实际类型参数>`，例如 `process<i32>`、`max<i32, i64>`。
-- 模板类中 `__CLASS__` 为 `类名<实际类型参数>`，例如 `Box<i32>`、`Map<string, int>`。
+- 模板类中 `__CLASS__` 为 `类名<实际类型参数>`，例如 `Box<i32>`、`Map<string, i32>`。
 - 多个类型参数按声明顺序排列，用逗号分隔。
 - 这些值在实例化后确定，每个具体类型组合有自己的值。
 - `__CLASS__` 在非成员函数中为空字符串 `""`。
@@ -2086,7 +2086,7 @@ void main() {
 | `__XMCPP__` | 标识使用 xmcpp 编译器 | 始终定义 |
 | `__VERSION__` | 编译器版本 | `100` 表示 1.0.0 |
 | `__DEBUG__` | 是否调试构建 | 调试模式时定义 |
-| `__PLATFORM__` | 目标平台 | `"linux"` / `"windows"` 等 |
+| `__PLATFORM__` | 目标平台 | `"macos"` / `"linux"` / `"windows"` |
 | `__ARCH__` | 目标架构 | `"x86_64"` / `"aarch64"` 等 |
 
 - 系统级定义由编译器注入。
@@ -2106,12 +2106,12 @@ import { add, sub } from math;
 
 class FileError : error {
 public:
-    int err_code;
+    i32 err_code;
     string msg;
 
-    FileError(int c, string m) : err_code(c), msg(m) {}
+    FileError(i32 c, string m) : err_code(c), msg(m) {}
 
-    int code() override { return err_code; }
+    i32 code() override { return err_code; }
     string message() override { return msg; }
 };
 
@@ -2119,20 +2119,20 @@ public:
 class User {
 public:
     string name `json:"name"`;
-    int age `json:"age"`;
+    i32 age `json:"age"`;
 
-    User(string n, int a) : name(n), age(a) {}
+    User(string n, i32 a) : name(n), age(a) {}
 
     string greet() {
         return `Hello, ${name} (${age})`;
     }
 };
 
-[int, error] parse_port(string text) {
+[i32, error] parse_port(string text) {
     if (text == "") {
         return [0, FileError(400, "empty port")];
     }
-    return [int(text), nil];
+    return [i32(text), nil];
 }
 
 void main() {
@@ -2140,7 +2140,7 @@ void main() {
     version := 1;
     println(`Hello ${name}, version ${version}`);    // 模板字符串
 
-    auto nums = vector<int>{1, 2, 3};                // 初始化列表
+    auto nums = vector<i32>{1, 2, 3};                // 初始化列表
     auto total = 0;
     for (auto i : 0..nums.size()) {                  // 范围 for + 范围表达式
         total += nums[i];
@@ -2152,14 +2152,14 @@ void main() {
         println(err.message());
         return;
     }
-    auto port_opt = optional<int>{port};
+    auto port_opt = optional<i32>{port};
     println(port_opt ?? 80);                         // 空值合并
 
     auto user = User("alice", 18);
     println(user?.greet());                          // 可选链
     println(user.name ?? "anonymous");
 
-    auto values = vector<int>{...nums, 4, 5};        // 扩展运算符
+    auto values = vector<i32>{...nums, 4, 5};        // 扩展运算符
     println(values.size());                          // 5
 
     {

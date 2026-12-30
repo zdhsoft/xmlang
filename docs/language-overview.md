@@ -29,14 +29,15 @@ import math as m;
 import { add, sub } from math;
 import { add as addNum } from math;
 
-export int add(int a, int b) {
+export i32 add(i32 a, i32 b) {
     return a + b;
 }
 ```
 
 ## 基本类型
 
-- 整数：`i8` `i16` `i32` `i64` `i128` + 无符号版本（`int` 是 `i32` 别名，`uint` 是 `u32` 别名）
+- 整数：`i8` `i16` `i32` `i64` `i128` 与无符号 `u8` `u16` `u32` `u64` `u128`；没有 `int` / `uint` 类型
+- `bool`：布尔类型，值为 `true` / `false`
 - `f64`（仅 64 位浮点）
 - `decimal`（高精度十进制）
 - `string`（不可变 + Copy-on-Write）
@@ -48,7 +49,7 @@ export int add(int a, int b) {
 ## 函数与控制流
 
 ```xmcpp
-int add(int a, int b) {
+i32 add(i32 a, i32 b) {
     return a + b;
 }
 
@@ -76,11 +77,11 @@ struct Point {
 
 class Counter {
 public:
-    Counter(int v) : value(v) {}
-    int get() const { return value; }
-    void add(int n) { value += n; }
+    Counter(i32 v) : value(v) {}
+    i32 get() const { return value; }
+    void add(i32 n) { value += n; }
 private:
-    int value;
+    i32 value;
 };
 ```
 
@@ -88,7 +89,7 @@ private:
 - `class`：数据 + 方法，默认 `private`，支持构造/析构、`this`、`static`、`const` 成员函数
 - 成员函数默认虚函数；支持单继承与 `super`；不支持多重类继承与抽象类
 - `interface`：只声明方法，类可实现多个接口
-- 内建 `error` 接口：`int code(); string message();`
+- 内建 `error` 接口：`i32 code(); string message();`
 
 ## 泛型
 
@@ -156,7 +157,7 @@ void main() {
 class User {
 public:
     string name `json:"name"`;
-    int age `json:"age"`;
+    i32 age `json:"age"`;
 };
 
 void main() {
@@ -197,5 +198,6 @@ void main() {
 - lambda、函数引用与成员函数引用、运算符重载
 - 语法糖：`:=`、解构、多返回值、可选链 `?.`、空值合并 `??`、`out`、块级 `break`、范围表达式、模板字符串、展开 `...`
 - 工具链：`xmcpp run`、`xmcpp build`、`xmcpp repl`；工程配置 `xmcpp.toml`
-- 默认库：源码位于 `langlib/`，通过 `std.io` / `std.console` 等导入；提供控制台打印、读行与标准错误输出
+- 默认库：源码位于 `langlib/`，全部用 xmcpp 实现；通过 `std.io` / `std.console` 等导入，提供控制台打印、读行与标准错误输出
+- 系统对接对照 Go：`std` → `internal/syscall` → 平台运行时；当前先实现 macOS，Linux / Windows 保留接口
 - 构建产物：`xmcpp build` 为每个入口生成一个单一独立可执行文件（类似 Go 的 `go build`），内嵌运行时与用到的标准库，除操作系统基础系统库外不依赖额外运行时或动态库，可直接拷贝到同平台机器运行

@@ -27,8 +27,11 @@ xmlang/
 │   ├── monomorph/              # 泛型实例化/单态化
 │   ├── codegen/
 │   │   └── llvm.go
-│   ├── runtime/                # 运行时支持（C 或 IR）
-│   │   └── runtime.c
+│   ├── runtime/                # 平台对接薄层：darwin 已实现，linux/windows 预留
+│   │   ├── runtime.h
+│   │   ├── syscall_darwin.c
+│   │   ├── syscall_linux.c
+│   │   └── syscall_windows.c
 │   └── driver/
 │       └── driver.go
 │
@@ -50,10 +53,9 @@ xmlang/
 │       └── math.xmcpp
 │
 ├── src/                        # 未来用 xmcpp 写的代码（自举阶段）
-├── langlib/                    # 默认库源码（std.*），对应 Go 的 src/
+├── langlib/                    # 默认库源码（std.*），对应 Go 的 src/，全部用 xmcpp 实现
 │   ├── std/                    # 对外标准库模块
-│   ├── internal/               # 库内部模块
-│   └── native/                 # 当前可运行的运行时参考实现
+│   └── internal/               # 含 syscall_darwin / linux / windows 平台分流
 ├── lib/                        # 第三方包
 └── dist/                       # 编译输出
 ```

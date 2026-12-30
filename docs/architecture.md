@@ -132,7 +132,8 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - `decimal` 高精度实现
 - `vector` / `map` / `set` / `array` / `optional` 基础实现
 - `println` / `print` / 控制台标准流 / 错误类型（`Error`、`FileError`、`IoError`）
-- 默认库实现位于 `langlib/`（xmcpp 源码）与 `langlib/native`（当前可运行参考实现）
+- 默认库实现位于 `langlib/`，全部用 xmcpp 编写；对照 Go 标准库源码转换而来
+- 系统对接分层对照 Go：`std` -> `internal/syscall` -> 平台运行时。第一版先实现 macOS（经 libSystem），Linux / Windows 保留同一接口
 - 异常运行时（throw/unwind/catch）
 - 纤程调度器与线程池（工作线程数 = CPU 逻辑核心数）
 - `Promise` 实现（resolve/reject/then/catch/all）
@@ -161,7 +162,7 @@ xmcpp --emit-llvm ...     # 输出 LLVM IR
 3. 简单类型检查（含真值、访问控制、多返回值）
 4. 语法糖脱糖（至少 `:=`、解构、可选链/空值合并、`out`、块级 `break`、范围 `for`、模板字符串）
 5. 生成能调用 `println` 的 LLVM IR
-6. `void main()` / `int main()` 入口
+6. `void main()` / `i32 main()` 入口
 7. 直接执行一个 hello world
 
 暂不实现：

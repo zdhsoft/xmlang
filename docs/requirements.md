@@ -76,7 +76,7 @@ import { readFile } from std.fs;
 ### 2.4 导出
 
 ```xmcpp
-export int add(int a, int b) { ... }
+export i32 add(i32 a, i32 b) { ... }
 export class User { ... }
 export { add, sub };
 ```
@@ -106,8 +106,8 @@ export { add, sub };
 | 类型 | 说明 |
 |------|------|
 | `bool` | 布尔 |
-| `i8` / `i16` / `i32` / `i64` / `i128` | 有符号整数（默认字面量类型 `i32`；`int` 是 `i32` 别名） |
-| `u8` / `u16` / `u32` / `u64` / `u128` | 无符号整数（`uint` 是 `u32` 别名；`u` 后缀表示 `u32`） |
+| `i8` / `i16` / `i32` / `i64` / `i128` | 有符号整数（默认字面量类型 `i32`；没有 `int` 类型） |
+| `u8` / `u16` / `u32` / `u64` / `u128` | 无符号整数（没有 `uint` 类型；`u` 后缀表示 `u32`） |
 | `byte` | 8 位无符号字节 |
 | `char` | 32 位 Unicode 码点 |
 | `f64` | 64 位浮点数（仅此一种） |
@@ -119,9 +119,9 @@ export { add, sub };
 | `set<T>` | 哈希集合 |
 | `optional<T>` | 可选值（值或空） |
 | `unknown` | 动态类型 |
-| `error` | 内建错误接口（`int code(); string message();`） |
+| `error` | 内建错误接口（`i32 code(); string message();`） |
 | `nil` | 空引用 |
-| `enum` | 枚举类型（默认底层类型 `int`） |
+| `enum` | 枚举类型（默认底层类型 `i32`） |
 
 > 类型转换、字面量、运算符优先级、真值判断、相等/引用语义等细节见 `language-spec.md` §2、§4、§5、§13。
 
@@ -159,7 +159,7 @@ enum Color {
     Blue
 };
 
-enum Status : int {
+enum Status : i32 {
     Ok = 0,
     NotFound = 404,
     Error = 500
@@ -177,7 +177,7 @@ void set_color(Color c) {
     }
 }
 
-Status check(int code) {
+Status check(i32 code) {
     if (code == 0) return Status.Ok;
     return Status.Error;
 }
@@ -207,7 +207,7 @@ Color c = Color.Red;
 if (c == Color.Green) { ... }
 
 Status s = Status.NotFound;
-int code = int(s);          // 404
+i32 code = i32(s);          // 404
 ```
 
 #### 遍历枚举
@@ -219,17 +219,17 @@ for (auto c : Color) {
 
 for (auto s : Status) {
     println(s);             // Ok, NotFound, Error
-    println(int(s));
+    println(i32(s));
 }
 ```
 
 #### 规则
 
 - 枚举成员是编译期常量，不可赋值修改
-- 默认底层类型为 `int`（`i32`），可通过 `enum Name : Type` 指定其他整数类型
+- 默认底层类型为 `i32`，可通过 `enum Name : Type` 指定其他整数类型
 - 未显式赋值时从 0 自动递增；显式值在同一枚举内必须唯一（重复值编译错误）
 - 支持 `for (auto x : EnumName)` 按声明顺序遍历所有成员
-- 可通过 `int(enum_value)` 转换为底层整数（非 `int` 底层类型使用对应类型转换）
+- 可通过 `i32(enum_value)` 转换为底层整数（非 `i32` 底层类型使用对应类型转换）
 - `c.name()` 获取成员名，`Color.name()` 获取类型名；可通过反射获取枚举信息
 - `switch` 支持枚举分支；重复的 `case` 为编译错误
 - 枚举可用作函数参数、返回值和重载区分类型；与普通类型一样按值传递
@@ -237,7 +237,7 @@ for (auto s : Status) {
 ### 3.4 常量（不可修改）
 
 ```xmcpp
-const int MAX_SIZE = 100;
+const i32 MAX_SIZE = 100;
 const string APP_NAME = "xmcpp";
 const f64 PI = 3.141592653589793;
 
@@ -261,7 +261,7 @@ export enum Color {
     Blue
 };
 
-export const int MAX_SIZE = 100;
+export const i32 MAX_SIZE = 100;
 export const string APP_NAME = "xmcpp";
 ```
 
@@ -276,7 +276,7 @@ Color c = Color.Red;
 string enum_name = c.name();           // "Red"
 string type_name = Color.name();       // "Color"
 
-const int MAX_SIZE = 100;
+const i32 MAX_SIZE = 100;
 string const_name = nameof(MAX_SIZE);  // "MAX_SIZE"
 ```
 
@@ -368,7 +368,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 - 数据成员 + 成员函数；支持构造函数重载、析构函数 `~ClassName()`
 - 访问控制：`public` / `protected` / `private`，默认 `private`
 - 所有成员函数默认虚函数；`override` 可选但推荐；`final` 可阻止继承/重写
-- 构造：`T(args)` 与 `T{args}` 均可调用构造函数；字段可用默认初始化器 `int count = 0;`
+- 构造：`T(args)` 与 `T{args}` 均可调用构造函数；字段可用默认初始化器 `i32 count = 0;`
 - 析构：`~ClassName() { ... }`，对象引用计数归零时调用
 - `this` 指向当前对象；支持 `static` 成员/方法与 `const` 成员函数
 - 支持单继承（`class Derived : Base`）；基类构造函数在初始化列表中调用（`Derived(...) : Base(args), field(...) {}`）；`super.method(...)` 调用基类实现
@@ -380,7 +380,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 - `class` 通过继承实现一个或多个接口，并必须实现全部方法
 - 可实现多个接口（`class Circle : Drawable, Printable`）
 - 接口变量持有具体对象的引用及类型信息，用于动态派发
-- 内建 `error` 接口：`int code(); string message();`
+- 内建 `error` 接口：`i32 code(); string message();`
 - 详见 `language-spec.md` §8.5、§10.1。
 
 ### 继承
@@ -395,7 +395,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 
 ### 7.1 函数
 
-- C++ 风格定义：`int add(int a, int b)`；无 `fn` 关键字
+- C++ 风格定义：`i32 add(i32 a, i32 b)`；无 `fn` 关键字
 - 参数重载：按参数类型区分；仅返回类型不同不能区分重载；重载决议尽量遵循 C++ 规则
 - 可变参数 `...args`：必须位于参数表末尾，收集为 `vector`；所有实参同类型时为 `vector<T>`，否则为 `vector<unknown>`；调用处可用 `f(...v)` 展开
 - lambda：`[capture](params) -> ReturnType { body }`；捕获 `[]`、`[&]`、`[=]`、`[x, &y]`、`[this]`；返回类型可推断
@@ -485,7 +485,7 @@ export T process<T>(T value) {
 
 ## 10. 错误处理
 
-- 内建 `error` 接口：`int code(); string message();`；任何实现这两个方法的类型都可作为 `error`
+- 内建 `error` 接口：`i32 code(); string message();`；任何实现这两个方法的类型都可作为 `error`
 - 标准错误类型 `Error(string message)`：`code()` 返回 0，实现 `error` 接口；文件等标准库错误使用各自的错误类型（如 `FileError`）
 - `throw expr` 抛出异常（任意引用类型）；`try` / `catch (T e)` / `catch (error e)` / `catch (...)` / `finally`
 - `catch` 按类型匹配，最派生类型优先；`catch (...)` 捕获所有且必须最后
@@ -530,7 +530,7 @@ export T process<T>(T value) {
 - Go 风格：`T(value)`；显式转换，不相关类型之间不隐式转换
 - 数值转换遵循截断（向零）/常规舍入规则；整数字面量必须适配目标类型
 - 字符串与数字之间解析或格式化；非法解析为运行时错误
-- `int(enum_value)` 将 `int` 底层枚举转为底层整数
+- `i32(enum_value)` 将 `i32` 底层枚举转为底层整数
 - 从 `unknown` 转换要求动态类型匹配，否则运行时错误；也可用 `x.is<T>()` / `x.as<T>()`
 - 数值类型不可隐式转 `bool`；整数拓宽在无损时可隐式，窄化为显式转换
 - 详见 `language-spec.md` §4.10。
@@ -643,7 +643,7 @@ void main() {
 | `__XMCPP__` | 标识是 xmcpp 编译器 | 始终定义 |
 | `__VERSION__` | 编译器版本 | `100`（表示 1.0.0） |
 | `__DEBUG__` | 是否调试构建 | 调试模式时定义 |
-| `__PLATFORM__` | 目标平台 | `"linux"` / `"windows"` 等 |
+| `__PLATFORM__` | 目标平台 | `"macos"` / `"linux"` / `"windows"` |
 | `__ARCH__` | 目标架构 | `"x86_64"` / `"aarch64"` 等 |
 
 #### 规则
@@ -678,7 +678,7 @@ void main() {
 
 | 标识符 | 替换为 | 类型 |
 |--------|--------|------|
-| `__LINE__` | 当前源文件行号 | `int` |
+| `__LINE__` | 当前源文件行号 | `i32` |
 | `__FUNC__` | 当前函数名（模板带具体类型参数） | `string` |
 | `__CLASS__` | 当前类名（模板带具体类型参数） | `string` |
 | `__FILE__` | 当前源文件名 | `string` |
@@ -729,7 +729,7 @@ void main() {
 
 - 普通函数：`__FUNC__` 为函数名
 - 模板函数：`__FUNC__` 为 `函数名<实际类型参数>`，例如 `process<i32>`、`max<i32, i64>`
-- 模板类：`__CLASS__` 为 `类名<实际类型参数>`，例如 `Box<i32>`、`Map<string, int>`
+- 模板类：`__CLASS__` 为 `类名<实际类型参数>`，例如 `Box<i32>`、`Map<string, i32>`
 - 多个类型参数按声明顺序排列，用逗号分隔
 - 这些值在**实例化后**确定，每个具体类型组合有自己的值
 - 不能被 `#define` 或 `#const` 覆盖
@@ -749,7 +749,7 @@ void main() {
 
 ## 15. 标准库轮廓
 
-默认库源码位于仓库 `langlib/`（对应 Go 的 `src/` 标准库树）。用户通过 `std.<name>` 导入；用到的模块与运行时一起静态链接进独立可执行文件。
+默认库源码位于仓库 `langlib/`（对应 Go 的 `src/` 标准库树），全部用 xmcpp 实现；实现时对照 Go 标准库源码再转换。用户通过 `std.<name>` 导入；用到的模块与运行时一起静态链接进独立可执行文件。
 
 建议内建或标准库提供（均通过 `std.<name>` 导入）：
 
@@ -789,8 +789,8 @@ project/
 ### 16.2 程序入口
 
 - 程序从 `main` 函数开始执行
-- 允许的 `main` 签名：`void main()`、`int main()`，以及 `async void main()` / `async int main()`（`main` 作为纤程入口可直接使用 `await`）
-- `int main()` 的返回值作为进程退出码（0 表示成功，非 0 表示失败）
+- 允许的 `main` 签名：`void main()`、`i32 main()`，以及 `async void main()` / `async i32 main()`（`main` 作为纤程入口可直接使用 `await`）
+- `i32 main()` 的返回值作为进程退出码（0 表示成功，非 0 表示失败）
 - 命令行参数通过 `std.env.args()` 获取
 
 ### 16.3 多个 main 的处理
@@ -936,7 +936,7 @@ point := Point{1.0, 2.0};
 ### 19.2 解构赋值（参考 Node.js）
 
 ```xmcpp
-auto [a, b, c] = vector<int>{1, 2, 3};
+auto [a, b, c] = vector<i32>{1, 2, 3};
 auto [x, y] = Point{10, 20};          // 按字段顺序
 
 auto {name, age} = user;              // 按字段名（对象解构）
@@ -945,7 +945,7 @@ auto {name, age} = user;              // 按字段名（对象解构）
 ### 19.3 多返回值（参考 Go）
 
 ```xmcpp
-[int, error] divide(int a, int b) {
+[i32, error] divide(i32 a, i32 b) {
     if (b == 0) return [0, Error("div by zero")];
     return [a / b, nil];
 }
@@ -960,18 +960,18 @@ if (err != nil) { ... }
 ### 19.4 可选链与空值合并（参考 Node.js）
 
 ```xmcpp
-auto len = user?.name?.length();     // optional<int>：任一环为 nil 则为空
+auto len = user?.name?.length();     // optional<i32>：任一环为 nil 则为空
 auto port = config.port ?? 8080;      // 为 nil/空时使用默认值
 auto name = user?.name ?? "anonymous";
 ```
 
-- `?.` 最终返回引用类型时为可空引用；返回值类型（如 `int`）时为 `optional<T>`
+- `?.` 最终返回引用类型时为可空引用；返回值类型（如 `i32`）时为 `optional<T>`
 
 ### 19.5 扩展运算符（参考 Node.js）
 
 ```xmcpp
-auto v1 = vector<int>{1, 2, 3};
-auto v2 = vector<int>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
+auto v1 = vector<i32>{1, 2, 3};
+auto v2 = vector<i32>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
 
 void log(...args);
 log(...v1);                           // 展开传入
@@ -1008,17 +1008,17 @@ if (!user) { ... }        // 等价于 if (user == nil)
 ### 19.9 初始化列表（参考 C++）
 
 ```xmcpp
-vector<int> v{1, 2, 3, 4};
+vector<i32> v{1, 2, 3, 4};
 Point p{1.0, 2.0};
-map<string, int> m{{"a", 1}, {"b", 2}};
+map<string, i32> m{{"a", 1}, {"b", 2}};
 ```
 
 ### 19.10 条件声明（if 内联声明）
 
 ```xmcpp
 unknown x = get_something();
-if (auto n = x.as<int>()) {
-    println(n);             // n 是解包后的 int，仅在条件为真时可用
+if (auto n = x.as<i32>()) {
+    println(n);             // n 是解包后的 i32，仅在条件为真时可用
 }
 ```
 
@@ -1034,7 +1034,7 @@ if (auto n = x.as<int>()) {
 `{ break; }` 用于提前跳出**当前语句块**（不仅限于循环）。
 
 ```xmcpp
-void process(int x) {
+void process(i32 x) {
     {
         if (x < 0) {
             println("invalid");
@@ -1140,7 +1140,7 @@ void example() {
 ### 19.13 `nameof` 标识符名
 
 ```xmcpp
-const int MAX_SIZE = 100;
+const i32 MAX_SIZE = 100;
 string name = nameof(MAX_SIZE);      // "MAX_SIZE"
 ```
 
