@@ -1,23 +1,26 @@
 // langlib/std/console.xmcpp
-// 控制台与标准流。对照 Go：
+// 对照 Go：
 //   os.Stdin / os.Stdout / os.Stderr
-//   File.WriteString / 按行读取
-//   终端检测（字符设备）
+//   File.WriteString
+//   bufio 按行读取
+//   终端检测
 
+import "../internal/syscall";
 import "../internal/sys";
+import "../internal/bufio";
 import "../internal/format";
 import "./error";
 
 export class ConsoleFile {
 public:
-    ConsoleFile(int fd, string name) : fd(fd), name(name), closed(false) {}
+    ConsoleFile(i32 fd, string name) : fd(fd), name(name), closed(false), reader(Reader(fd)) {}
 
     string filename() { return name; }
-    int fileno() { return fd; }
+    i32 fileno() { return fd; }
 
-    int write(string data) {
+    i32 write(string data) {
         ensure_open("write");
-        return sys_write(fd, data);
+        return write_all(fd, data);
     }
 
     void write_line(string data) {
@@ -25,7 +28,6 @@ public:
         flush();
     }
 
-    // 读取一行并去掉行尾换行。EOF 且没有数据时返回空字符串。
     string read_line() {
         auto line = try_read_line();
         if (!line) {
@@ -36,7 +38,7 @@ public:
 
     optional<string> try_read_line() {
         ensure_open("read");
-        return sys_read_line(fd);
+        return reader.read_line();
     }
 
     bool is_tty() {
@@ -47,7 +49,7 @@ public:
         sys_flush(fd);
     }
 
-    // 标准流关闭为空操作，保证进程后续仍可使用 stdin/stdout/stderr。
+    // 标准流关闭为空操作，对应 Go 注释：关闭 Stderr 会影响后续诊断输出。
     void close() {
         if (fd == sys_stdin() || fd == sys_stdout() || fd == sys_stderr()) {
             return;
@@ -56,9 +58,10 @@ public:
     }
 
 private:
-    int fd;
+    i32 fd;
     string name;
     bool closed;
+    Reader reader;
 
     void ensure_open(string op) {
         if (closed) {
@@ -67,16 +70,21 @@ private:
     }
 };
 
+// 对照 Go 的包级标准流。同一进程内复用同一个 Reader，避免丢缓冲。
+ConsoleFile stdin_stream = ConsoleFile(sys_stdin(), sys_stdin_name());
+ConsoleFile stdout_stream = ConsoleFile(sys_stdout(), sys_stdout_name());
+ConsoleFile stderr_stream = ConsoleFile(sys_stderr(), sys_stderr_name());
+
 export ConsoleFile std_in() {
-    return ConsoleFile(sys_stdin(), "/dev/stdin");
+    return stdin_stream;
 }
 
 export ConsoleFile std_out() {
-    return ConsoleFile(sys_stdout(), "/dev/stdout");
+    return stdout_stream;
 }
 
 export ConsoleFile std_err() {
-    return ConsoleFile(sys_stderr(), "/dev/stderr");
+    return stderr_stream;
 }
 
 export class Console {
@@ -111,7 +119,6 @@ public:
         return std_in().try_read_line();
     }
 
-    // 先写提示，再读一行。提示不自动换行。
     string prompt(string message) {
         print(message);
         std_out().flush();
@@ -122,7 +129,6 @@ public:
     bool stdout_is_tty() { return std_out().is_tty(); }
     bool stderr_is_tty() { return std_err().is_tty(); }
 
-    // 仅在 stdout 为终端时输出 ANSI 清屏序列。
     void clear() {
         if (stdout_is_tty()) {
             print("\u{1B}[2J\u{1B}[H");

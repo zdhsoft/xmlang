@@ -1,8 +1,9 @@
 // langlib/std/io.xmcpp
-// 默认输入输出。对照 Go fmt.Print / fmt.Println，以及标准错误输出。
+// 对照 Go fmt.Print / Println / Sprint / Sprintln，以及标准错误输出。
 // 规范要求：多个参数按序拼接；println 追加换行；print 不追加换行。
 
 import "./console";
+import "../internal/format";
 
 export void print(...args) {
     console().print(...args);
@@ -18,6 +19,14 @@ export void eprint(...args) {
 
 export void eprintln(...args) {
     console().eprintln(...args);
+}
+
+export string sprint(...args) {
+    return join_values(...args);
+}
+
+export string sprintln(...args) {
+    return join_values(...args) + "\n";
 }
 
 export string read_line() {

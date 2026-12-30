@@ -1,0 +1,43 @@
+// langlib/internal/syscall_windows.xmcpp
+// Windows 对接预留。对照 Go syscall_windows.go：
+// 标准流是 Handle，读写走 WriteFile/ReadFile，不能按 Unix fd 语义实现。
+// 当前仅保留同一套内部接口，名称使用 CONIN$/CONOUT$/CONERR$。
+
+#if __PLATFORM__ == "windows"
+
+export i32 runtime_stdin_fd();
+export i32 runtime_stdout_fd();
+export i32 runtime_stderr_fd();
+export i32 runtime_write(i32 fd, string data, i32 offset);
+export string runtime_read_text(i32 fd, i32 max_bytes);
+export bool runtime_isatty(i32 fd);
+export void runtime_exit(i32 code);
+export string runtime_stdin_name();
+export string runtime_stdout_name();
+export string runtime_stderr_name();
+
+export i32 windows_stdin() { return runtime_stdin_fd(); }
+export i32 windows_stdout() { return runtime_stdout_fd(); }
+export i32 windows_stderr() { return runtime_stderr_fd(); }
+
+export string windows_stdin_name() { return runtime_stdin_name(); }
+export string windows_stdout_name() { return runtime_stdout_name(); }
+export string windows_stderr_name() { return runtime_stderr_name(); }
+
+export i32 windows_write_at(i32 fd, string data, i32 offset) {
+    return runtime_write(fd, data, offset);
+}
+
+export string windows_read(i32 fd, i32 max_bytes) {
+    return runtime_read_text(fd, max_bytes);
+}
+
+export bool windows_isatty(i32 fd) {
+    return runtime_isatty(fd);
+}
+
+export void windows_exit(i32 code) {
+    runtime_exit(code);
+}
+
+#endif

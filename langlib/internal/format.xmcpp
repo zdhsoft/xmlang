@@ -1,10 +1,52 @@
 // langlib/internal/format.xmcpp
-// 把可打印值格式化为字符串，并按 xmcpp 规范拼接多个参数。
-// 对照 Go fmt.Sprint / fmt.Sprintln：xmcpp 规范要求多个参数按序拼接，不插入空格。
+// 对照 Go fmt 的默认打印：把操作数转成字符串。
+// xmcpp 规范要求多个参数按序拼接，不插入空格。
+// 整数类型为 i8/i16/i32/i64/i128 与对应无符号类型；没有 int。bool 单独处理。
+
+import "./strconv";
 
 export string format_value(unknown value) {
     if (value == nil) {
         return "nil";
+    }
+    if (value.is<string>()) {
+        return string(value);
+    }
+    if (value.is<bool>()) {
+        if (bool(value)) {
+            return "true";
+        }
+        return "false";
+    }
+    if (value.is<i8>()) {
+        return format_int(i64(i8(value)));
+    }
+    if (value.is<i16>()) {
+        return format_int(i64(i16(value)));
+    }
+    if (value.is<i32>()) {
+        return itoa(i32(value));
+    }
+    if (value.is<i64>()) {
+        return format_int(i64(value));
+    }
+    if (value.is<u8>()) {
+        return format_uint(u64(u8(value)));
+    }
+    if (value.is<u16>()) {
+        return format_uint(u64(u16(value)));
+    }
+    if (value.is<u32>()) {
+        return format_uint(u64(u32(value)));
+    }
+    if (value.is<u64>()) {
+        return format_uint(u64(value));
+    }
+    if (value.is<byte>()) {
+        return format_uint(u64(byte(value)));
+    }
+    if (value.is<char>()) {
+        return string(char(value));
     }
     return string(value);
 }

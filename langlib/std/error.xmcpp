@@ -5,7 +5,7 @@ export class Error : error {
 public:
     Error(string message) : msg(message) {}
 
-    int code() override { return 0; }
+    i32 code() override { return 0; }
     string message() override { return msg; }
     string to_string() { return msg; }
 
@@ -15,13 +15,13 @@ private:
 
 export class IoError : error {
 public:
-    IoError(int c, string message) : c(c), msg(message) {}
+    IoError(i32 c, string message) : c(c), msg(message) {}
 
-    int code() override { return c; }
+    i32 code() override { return c; }
     string message() override { return msg; }
     string to_string() { return msg; }
 
 private:
-    int c;
+    i32 c;
     string msg;
 };

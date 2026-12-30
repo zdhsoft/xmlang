@@ -1,0 +1,11 @@
+// langlib/internal/syscall_unix.xmcpp
+// 对照 Go syscall_unix.go：Unix 系共用的 fd 与短写/EINTR 处理。
+// macOS 与 Linux 共用这一层；真正进系统的调用由各平台文件完成。
+
+#if __PLATFORM__ == "macos" || __PLATFORM__ == "linux"
+
+export i32 unix_stdin() { return 0; }
+export i32 unix_stdout() { return 1; }
+export i32 unix_stderr() { return 2; }
+
+#endif

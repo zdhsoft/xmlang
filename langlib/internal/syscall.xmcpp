@@ -1,0 +1,134 @@
+// langlib/internal/syscall.xmcpp
+// 平台无关入口。对照 Go：上层 os/fmt 只调用这一层，具体系统对接按平台文件分流。
+
+import "./syscall_darwin";
+import "./syscall_linux";
+import "./syscall_windows";
+import "./syscall_unix";
+import "../std/error";
+
+export i32 sys_stdin() {
+#if __PLATFORM__ == "macos" || __PLATFORM__ == "linux"
+    return unix_stdin();
+#elif __PLATFORM__ == "windows"
+    return windows_stdin();
+#else
+    return 0;
+#endif
+}
+
+export i32 sys_stdout() {
+#if __PLATFORM__ == "macos" || __PLATFORM__ == "linux"
+    return unix_stdout();
+#elif __PLATFORM__ == "windows"
+    return windows_stdout();
+#else
+    return 1;
+#endif
+}
+
+export i32 sys_stderr() {
+#if __PLATFORM__ == "macos" || __PLATFORM__ == "linux"
+    return unix_stderr();
+#elif __PLATFORM__ == "windows"
+    return windows_stderr();
+#else
+    return 2;
+#endif
+}
+
+export string sys_stdin_name() {
+#if __PLATFORM__ == "macos"
+    return darwin_stdin_name();
+#elif __PLATFORM__ == "linux"
+    return linux_stdin_name();
+#elif __PLATFORM__ == "windows"
+    return windows_stdin_name();
+#else
+    return "/dev/stdin";
+#endif
+}
+
+export string sys_stdout_name() {
+#if __PLATFORM__ == "macos"
+    return darwin_stdout_name();
+#elif __PLATFORM__ == "linux"
+    return linux_stdout_name();
+#elif __PLATFORM__ == "windows"
+    return windows_stdout_name();
+#else
+    return "/dev/stdout";
+#endif
+}
+
+export string sys_stderr_name() {
+#if __PLATFORM__ == "macos"
+    return darwin_stderr_name();
+#elif __PLATFORM__ == "linux"
+    return linux_stderr_name();
+#elif __PLATFORM__ == "windows"
+    return windows_stderr_name();
+#else
+    return "/dev/stderr";
+#endif
+}
+
+export i32 sys_write_at(i32 fd, string data, i32 offset) {
+    i32 n = 0;
+#if __PLATFORM__ == "macos"
+    n = darwin_write_at(fd, data, offset);
+#elif __PLATFORM__ == "linux"
+    n = linux_write_at(fd, data, offset);
+#elif __PLATFORM__ == "windows"
+    n = windows_write_at(fd, data, offset);
+#else
+    throw IoError(38, "write: platform not implemented");
+#endif
+    if (n < 0) {
+        throw IoError(-n, "write failed");
+    }
+    return n;
+}
+
+export string sys_read(i32 fd, i32 max_bytes) {
+#if __PLATFORM__ == "macos"
+    return darwin_read(fd, max_bytes);
+#elif __PLATFORM__ == "linux"
+    return linux_read(fd, max_bytes);
+#elif __PLATFORM__ == "windows"
+    return windows_read(fd, max_bytes);
+#else
+    throw IoError(38, "read: platform not implemented");
+#endif
+}
+
+export bool sys_isatty(i32 fd) {
+#if __PLATFORM__ == "macos"
+    return darwin_isatty(fd);
+#elif __PLATFORM__ == "linux"
+    return linux_isatty(fd);
+#elif __PLATFORM__ == "windows"
+    return windows_isatty(fd);
+#else
+    return false;
+#endif
+}
+
+export void sys_flush(i32 fd) {
+    // Go 的 os.File 写到标准流时直接进入 syscall，无用户态缓冲。
+    if (fd < 0) {
+        throw IoError(9, "flush: bad file descriptor");
+    }
+}
+
+export vector<string> sys_args();
+
+export void sys_exit(i32 code) {
+#if __PLATFORM__ == "macos"
+    darwin_exit(code);
+#elif __PLATFORM__ == "linux"
+    linux_exit(code);
+#elif __PLATFORM__ == "windows"
+    windows_exit(code);
+#endif
+}

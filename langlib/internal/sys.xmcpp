@@ -1,19 +1,28 @@
 // langlib/internal/sys.xmcpp
-// 运行时提供的系统原语。第一版由编译器/运行时绑定，用户代码不应直接导入。
-// 对照 Go：syscall/os 对标准输入输出 fd 的读写，以及 Args/Exit。
+// 对照 Go os.File.Write：循环写完整个字符串，处理短写。
 
-export int sys_stdin();     // 0
-export int sys_stdout();    // 1
-export int sys_stderr();    // 2
+import "./syscall";
+import "../std/error";
 
-// 将 data 的 UTF-8 字节写入 fd，返回实际写入的字节数。失败抛出 IoError。
-export int sys_write(int fd, string data);
+export i32 write_all(i32 fd, string data) {
+    i32 total = data.byte_length();
+    i32 offset = 0;
+    while (offset < total) {
+        i32 n = sys_write_at(fd, data, offset);
+        if (n <= 0) {
+            throw IoError(5, "write: short write");
+        }
+        offset += n;
+    }
+    return offset;
+}
 
-// 从 fd 读取一行。去掉行尾换行。EOF 且无数据时返回空 optional。失败抛出 IoError。
-export optional<string> sys_read_line(int fd);
-
-export bool sys_isatty(int fd);
-export void sys_flush(int fd);
-
-export vector<string> sys_args();
-export void sys_exit(int code);
+export string strip_eol(string line) {
+    if (line.ends_with("\n")) {
+        line = line.substring(0, line.length() - 1);
+    }
+    if (line.ends_with("\r")) {
+        line = line.substring(0, line.length() - 1);
+    }
+    return line;
+}

@@ -1,0 +1,51 @@
+// langlib/internal/bufio.xmcpp
+// 对照 Go bufio.Reader.ReadString：缓冲读取，直到分隔符或 EOF。
+
+import "./syscall";
+import "./sys";
+
+export class Reader {
+public:
+    Reader(i32 fd) : fd(fd), buf(""), eof(false) {}
+
+    // 读取直到 delim（含 delim）。若在找到 delim 前遇到 EOF，返回已读内容和 eof=true。
+    string read_string(string delim) {
+        string acc = "";
+        while (true) {
+            i32 idx = buf.index_of(delim);
+            if (idx >= 0) {
+                acc += buf.substring(0, idx + delim.length());
+                buf = buf.substring(idx + delim.length(), buf.length() - idx - delim.length());
+                return acc;
+            }
+            acc += buf;
+            buf = "";
+            if (eof) {
+                return acc;
+            }
+            string chunk = sys_read(fd, 4096);
+            if (chunk == "") {
+                eof = true;
+                return acc;
+            }
+            buf = chunk;
+        }
+        return acc;
+    }
+
+    // 读取一行并去掉行尾换行。EOF 且没有任何数据时返回空 optional。
+    optional<string> read_line() {
+        string raw = read_string("\n");
+        if (raw == "") {
+            return nil;
+        }
+        return strip_eol(raw);
+    }
+
+    bool hit_eof() { return eof && buf == ""; }
+
+private:
+    i32 fd;
+    string buf;
+    bool eof;
+};
