@@ -4,12 +4,14 @@
 
 第一版用 **Go** 实现一个最小可用编译器，能编译并运行简单程序。后续逐步完善，最终用 xmcpp 自举。语言规范见 `language-spec.md`，需求见 `requirements.md`，架构见 `architecture.md`，语法糖脱糖规则见 `syntactic-sugar.md`。
 
+> 当前状态（2026-12-30）：Phase 0-5 的主链路（预处理 → 词法/语法 → 类型检查 → LLVM IR → clang 链接 → 直接运行）已打通；`examples/hello.xmcpp`、`examples/fibonacci.xmcpp`、`examples/console.xmcpp` 均可编译运行，`go test ./compiler/...` 通过。已核实的缺口与审核修复记录见 Phase 3、Phase 4 与 Phase 6 备注。
+
 ---
 
 ## Phase 0：项目初始化（1-2 天）
 
 - [x] 创建 Go 模块
-- [x] 建立目录结构（`cmd/`、`internal/lexer`、`internal/parser`、`internal/checker`、`internal/codegen`、`runtime/`、`tests/`）
+- [x] 建立目录结构（`compiler/` 下 `cmd`、`ast`、`lexer`、`preprocess`、`parser`、`desugar`、`checker`、`monomorph`、`codegen`、`runtime`、`loader`、`driver`、`diag`、`types`；`langlib/`；`examples/`；`tests/`）
 - [x] 实现命令行框架（cobra 或标准 flag）
 - [x] 能打印版本和帮助
 - [x] 建立文档与测试目录（`docs/`、`examples/`、`tests/`）
@@ -39,9 +41,10 @@
 
 - [x] 表达式解析（含 `?.`、`??`、`..`/`..=`、`...`、lambda、初始化列表）
 - [x] 函数声明（重载、可变参数、函数引用/成员函数引用）
-- [x] 变量声明（`auto`、`:=`、`const`、解构 `auto [a, b]` / `auto {x, y}`）
+- [x] 变量声明（`auto`、`const`、解构 `auto [a, b]` / `auto {x, y}`；不支持 `:=`）
 - [x] 语句：`if`/`else`、`while`、`do-while`、传统 `for`、范围 `for`、`switch`、`break`/`continue`、`out`/`out label`、`return`、`defer`、`try`/`catch`/`finally`/`throw`
 - [x] 声明：`struct`、`class`（构造/析构/访问控制/单继承/接口）、`interface`、`enum`、类型别名
+- [x] 类外成员定义：`ReturnType Class::method(...)`、`Class::Class(...)`、`Class::~Class()`、`ReturnType Class::operator+(...)`
 - [x] 泛型语法与 `where` 约束
 - [x] `async`/`await`/`yield`、`Promise`
 - [x] 字段 tag 与装饰器
@@ -55,15 +58,21 @@
 ## Phase 3：类型检查（最小 → 完整）（4-7 天）
 
 - [x] 符号表与模块导入解析（相对路径、`lib/`、`std.*`、循环导入检测）
-- [x] 基本类型检查、`auto` / `:=` 推导
+- [x] 基本类型检查、`auto` 推导（`:=` 不支持）
 - [x] 函数调用检查与重载决议
 - [x] 真值规则（数值不可隐式转 `bool`；引用/指针/接口/`optional` 判空）
 - [ ] 访问控制（`public`/`protected`/`private`）与 `struct`/`class`/`interface` 规则检查
+  - 已检查：`struct` 不能声明方法/构造/析构或继承/实现接口；`interface` 不能声明字段/构造/析构
+  - 待补：成员访问权限（`private`/`protected`）尚未在 checker 中强制执行
 - [x] `const` 不可修改、`#const` 不可重定义
 - [x] 多返回值与解构 arity 检查
 - [ ] 泛型实例化收集与约束检查（`Equatable`/`Comparable`/`Hashable`/`Numeric`）
+  - 已存在：`monomorph` 包与 `where`/内联约束语法解析
+  - 待补：泛型函数类型参数替换仍报 `unknown type "T"`，泛型类构造（如 `Box<i32>(3)`）尚未打通，约束检查未实现
 - [x] 异步上下文检查（`await` 位置）
 - [x] 语法糖脱糖（或与 Parser 协作完成 AST Lowering）
+- [x] 类外成员实现检查（须与类声明同文件、匹配类内声明签名与 `const`、禁止重复定义；`compiler/checker/checker_test.go`）
+- [x] 审核修复：显式 `unknown` 保持声明类型；`as` 可作成员方法名；`break label;` 按规范报错并提示使用 `out label;`；移除规范未定义的泛型 `int`/`uint` 并给出固定宽度类型提示
 
 **验收**：类型错误、访问控制错误、约束不满足、非法 `await` 能报出
 
@@ -76,9 +85,10 @@
 - [x] 支持 `println`（调用运行时）
 - [x] 支持整数、浮点、布尔、字符、字符串、枚举运算
 - [x] 引用类型布局（引用计数头）与分配/释放
-- [x] 容器基础支持（`array`、`vector`、`map`、`set`、`optional`）
-- [x] 控制流（`if`、循环、`switch`、`break`/`continue`/`out`、`defer` 清理路径）
-- [x] 函数调用、重载、类方法/虚派发/接口动态派发、构造/析构
+- [x] 容器基础支持（`array`、`vector`、`map`、`set`、`optional`；含默认构造为空容器、`map` 新键下标赋值插入、`map` 范围遍历条目、`set` 去重与 `contains`）
+- [x] 控制流（`if`、循环、`switch`、`break`/`continue`/`out`；`if/else` 与 `try/catch/finally` 分支不截获块级 `break`/`out`）
+- [ ] `defer` 清理路径（当前 `defer` 在声明处立即求值，尚未在块退出 / `return` / `break` / `out` / 异常路径按 LIFO 顺序执行）
+- [x] 函数调用、重载、类方法/虚派发/接口动态派发、构造/析构（含类外成员实现）
 - [x] 异常运行时接入（`try`/`catch`/`finally`/`throw`）
 - [x] 链接生成单一独立可执行文件（静态并入运行时与用到的标准库，类似 Go 的 `go build` 产物，无额外运行时/动态库依赖）
 
@@ -107,18 +117,26 @@ void main() {
 
 按优先级逐步加入：
 
-1. 更多控制流（for、while、switch、范围 for、`out`、块级 `break`）
-2. 结构体、类（构造/析构/单继承）、接口多实现
-3. `import` / `export` / 模块解析与多入口构建
-4. 字符串方法、容器 API、`decimal`
-5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`
-6. 错误处理完善（标准 `Error`、`FileError`、`[T, error]`、异常与 `defer` 交互）
-7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）
-8. 反射、装饰器、字段 tag 与 `std.json`
-9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）
-10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现：`std.io`、`std.console`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.env` 等）
-11. REPL
-12. 工具链完善（`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`xmcpp.toml`）
+- [x] 1. 更多控制流（`for`、`while`、`switch`、范围 `for`、`out`、块级 `break`）；已用统一 `ctrlScope` 区分 block/loop/loop_body/switch
+- [x] 2. 结构体、类（构造/析构/单继承）、接口多实现；补充类外成员函数/构造/析构/运算符重载实现
+- [x] 3. `import` / `export` / 模块解析与多入口构建（`checkMain` 检测多 `main`；`build` 支持逐文件构建）
+- [ ] 4. 字符串方法、容器 API 已实现；`decimal` 运行时已接入但浮点字面量初始化存在 IR 缺陷（`decimal a = 1.5;` 报 double 无法直接转 ptr）
+- [ ] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()`、`if (auto x = opt)` 可用；`optional<struct>` 的 `?.field` 生成 IR 类型不匹配，`optional<string>?.length()` 与 `??` 组合类型检查待修
+- [ ] 6. 错误处理完善（标准 `Error`、`IoError` 已实现；`FileError`、`[T, error]`、异常与 `defer` 交互待补）
+- [ ] 7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）：泛型语法与 `monomorph` 框架已存在，实例化/约束检查未完成；`__FUNC__`/`__CLASS__` 尚未作为内置表达式解析
+- [ ] 8. 反射、装饰器、字段 tag 与 `std.json`：tag/装饰器已解析保存，运行时反射与 `std.json` 未实现
+- [ ] 9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）：当前 `Promise` 为同步执行模型占位实现
+- [ ] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：已有 `std.io`、`std.console`、`std.env`、`std.error` 及 `langlib/internal/*`；`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 待实现
+- [ ] 11. REPL（命令已占位，当前输出 `repl is not implemented yet`）
+- [ ] 12. 工具链完善：`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`run`/`build`/`check` 已可用；`xmcpp.toml` 待实现
+
+### 审核与修复记录
+
+- **控制流**：修复循环体 `{}` 拦截 `break` 导致死循环、`if/else` 与分支块截获块级 `break`/`out`、`switch` 分支 `break` 未被 checker 放行的问题；`break` 仅跳最近可跳出结构，`out` 退出最近 `{}` 块（循环体中仅结束本次迭代）。
+- **容器**：修复 `map[k] = v` 对新键解引用空指针崩溃、`for (auto e : map)` 缺少 `{key,value}` 条目结构、`set` 元素槽宽（8 字节）与运行时 `key_cmp` 不一致导致去重/`contains` 失效。
+- **语义/类型**：修复默认构造的 `vector`/`map`/`set` 被设为 null、显式 `unknown` 被初始值类型覆盖、`if (auto x = opt)` 条件变量槽类型错误、缺失 `xm_box_as_*` 声明、`as` 不能作为成员方法名。
+- **类外成员实现**：解析与检查支持 `Class::member` 形式（含构造/析构/运算符重载），统一绑定到类内声明参与方法检查与代码生成；修复析构函数类型描述符符号缺少 `@` 的问题。
+- **已知待修问题**：`defer` LIFO 与退出路径清理、`optional` 可选链 `?.` 的 IR/类型检查缺陷、`decimal` 浮点字面量初始化、泛型函数/类实例化、`__FUNC__`/`__LINE__` 表达式解析。
 
 ---
 

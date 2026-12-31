@@ -922,16 +922,18 @@ xmcpp build src/client.xmcpp src/server.xmcpp
 
 以下语法糖用于提升日常编写体验，语义尽量贴近这三门语言。
 
-### 19.1 短变量声明（参考 Go）
+### 19.1 短变量声明（不支持）
+
+xmcpp **不支持** Go 风格的 `:=` 短变量声明；请使用 `auto`：
 
 ```xmcpp
-name := "xmcpp";          // 等价于 auto name = "xmcpp";
-count := 0;
-point := Point{1.0, 2.0};
+auto name = "xmcpp";
+auto count = 0;
+auto point = Point{1.0, 2.0};
 ```
 
-- `:=` 只能用于新变量
-- 类型由右侧推断
+- `:=` 会产生编译错误：`':=' is not supported; use 'auto x = ...'`
+- 变量类型由右侧表达式推断
 
 ### 19.2 解构赋值（参考 Node.js）
 

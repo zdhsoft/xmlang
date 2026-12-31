@@ -692,7 +692,7 @@ func (c *Checker) checkDestructure(s *ast.DestructureStmt) {
 			}
 			var vi *VarInfo
 			if s.Assign {
-				vi = c.lookupLocal(name)
+				vi = c.lookupAssignVar(name)
 				if vi == nil {
 					c.diagAt(s, "assignment to undeclared variable %q", name)
 					vi = &VarInfo{Name: name, Type: ft}
@@ -717,10 +717,14 @@ func (c *Checker) checkDestructure(s *ast.DestructureStmt) {
 			et := types.Unknown
 			if i < len(elemTypes) && elemTypes[i] != nil {
 				et = elemTypes[i]
+			} else if vt.Kind == types.KindVector || vt.Kind == types.KindArray || vt.Kind == types.KindSet {
+				if vt.Elem != nil {
+					et = vt.Elem
+				}
 			}
 			var vi *VarInfo
 			if s.Assign {
-				vi = c.lookupLocal(name)
+				vi = c.lookupAssignVar(name)
 				if vi == nil {
 					c.diagAt(s, "assignment to undeclared variable %q", name)
 					vi = &VarInfo{Name: name, Type: et}
@@ -734,6 +738,20 @@ func (c *Checker) checkDestructure(s *ast.DestructureStmt) {
 		}
 	}
 	c.Info.Destructs[s] = vars
+}
+
+// lookupAssignVar resolves a destructuring assignment target in locals first
+// and then module globals (needed for persistent REPL declarations).
+func (c *Checker) lookupAssignVar(name string) *VarInfo {
+	if v := c.lookupLocal(name); v != nil {
+		return v
+	}
+	if c.mod != nil {
+		if v, ok := c.mod.Globals[name]; ok {
+			return v
+		}
+	}
+	return nil
 }
 
 func (c *Checker) tupleElems(t *types.Type) []*types.Type {

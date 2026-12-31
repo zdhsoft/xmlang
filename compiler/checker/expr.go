@@ -1211,6 +1211,15 @@ func (c *Checker) checkCall(e *ast.CallExpr) *types.Type {
 		if fs := c.lookupFuncs(c.mod, id.Name); len(fs) > 0 {
 			return c.checkFuncCall(e, fs, id.Name)
 		}
+		// Module-level variable holding a function value.
+		if c.mod != nil {
+			if vi, ok := c.mod.Globals[id.Name]; ok && vi != nil {
+				sym := &Sym{Kind: SymVar, Name: id.Name, Var: vi, Type: vi.Type}
+				c.Info.Idents[id] = sym
+				c.Info.Syms[id] = sym
+				return c.checkCallValue(e, vi.Type)
+			}
+		}
 		// Name that resolves to a type (user class/struct/Error).
 		if td := c.resolveTypeByName(id.Name); td != nil {
 			return c.checkCtorCall(e, td)
@@ -1499,7 +1508,14 @@ func (c *Checker) checkInitListWithHint(e *ast.InitListExpr, hint *types.Type, t
 			if t.Kind == types.KindArray && td != nil {
 				// treated below
 			}
-			et := c.checkExpr(el.Value, elemT != nil)
+			var et *types.Type
+			if inner, ok := el.Value.(*ast.InitListExpr); ok && elemT != nil && elemT.Kind != types.KindUnknown {
+				// Propagate the element type hint so nested literals such as
+				// `vector<vector<i32>> v = {{1, 2}, {3}}` type-check per element.
+				et = c.checkInitList(inner, elemT)
+			} else {
+				et = c.checkExpr(el.Value, elemT != nil)
+			}
 			if t.Kind == types.KindOptional && i > 0 {
 				c.diagAt(el.Value, "optional can hold at most one value")
 			}

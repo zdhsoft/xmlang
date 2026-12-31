@@ -61,7 +61,8 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
   - `switch`、范围 `for`、传统 `for`、`break`/`continue`/`out`
   - 解构 `auto [a, b]` / `auto {x, y}`、多返回值 `[T, error]`、初始化列表、展开 `...`
   - 字段 tag 与装饰器
-  - 语法糖：`:=`、`?.`、`??`、`a..b` / `a..=b`、块级 `break`、`out`
+  - 语法糖：`?.`、`??`、`a..b` / `a..=b`、块级 `break`、`out`
+  - 类外成员函数实现（同文件）：`ReturnType Class::method(...) {}`、`Class::Class(...)`、`Class::~Class()`、`ReturnType Class::operator+(...)`（`:=` 不支持）
 
 ### 4. AST
 建议节点类型：
@@ -80,7 +81,6 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 
 ### 5. Desugar / AST Lowering
 - 将语法糖降级为普通语义节点（详见 `syntactic-sugar.md`）：
-  - `:=` → `auto` 声明
   - `?.` → 临时变量 + `nil` 检查
   - `??` → 临时变量 + `nil`/`optional` 检查
   - 块级 `break` / `out` / `out label` → 块退出控制流（保证 `defer` 在退出路径执行）
@@ -94,7 +94,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 ### 6. Type Checker
 - 名称解析、模块导入解析（含相对路径、`lib/`、`std.*`）
 - `std.*` 解析到仓库 `langlib/` 默认库源码；`print`/`println`/`eprintln` 作为预置名字注入
-- 类型推导（`auto`、`:=`、lambda 返回类型）
+- 类型推导（`auto`、lambda 返回类型）
 - 真值规则检查（数值不可隐式转 `bool`；引用/指针/接口/`optional` 可判空）
 - 泛型实例化收集、约束检查（`Equatable` / `Comparable` / `Hashable` / `Numeric`）
 - 重载决议、运算符重载决议
@@ -160,7 +160,7 @@ xmcpp --emit-llvm ...     # 输出 LLVM IR
 1. Compile-time Switch Processor（`#define`/`#const`/`#import`/`#if*`、`-D`、feature）
 2. Lexer + Parser（基本语法 + 枚举/switch/控制流）
 3. 简单类型检查（含真值、访问控制、多返回值）
-4. 语法糖脱糖（至少 `:=`、解构、可选链/空值合并、`out`、块级 `break`、范围 `for`、模板字符串）
+4. 语法糖脱糖（至少解构、可选链/空值合并、`out`、块级 `break`、范围 `for`、模板字符串）
 5. 生成能调用 `println` 的 LLVM IR
 6. `void main()` / `i32 main()` 入口
 7. 直接执行一个 hello world

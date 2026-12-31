@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/xmcpp/xmcpp/compiler/ast"
@@ -183,6 +184,8 @@ func (c *Checker) initBuiltinTypes() {
 func (c *Checker) declareModule(mi *ModuleInfo) {
 	c.mod = mi
 	c.file = mi.File
+	// First register types in this file so that out-of-class member
+	// definitions can refer to a class declared anywhere in the same file.
 	for _, d := range mi.File.Decls {
 		switch x := d.(type) {
 		case *ast.ClassDecl:
@@ -191,12 +194,234 @@ func (c *Checker) declareModule(mi *ModuleInfo) {
 			c.declareEnum(mi, x)
 		case *ast.TypeAliasDecl:
 			c.declareAlias(mi, x)
+		}
+	}
+	for _, d := range mi.File.Decls {
+		switch x := d.(type) {
 		case *ast.FuncDecl:
+			if x.Receiver != "" {
+				c.declareOutOfClassFunc(mi, x)
+				continue
+			}
 			c.declareFunc(mi, nil, x)
 		case *ast.VarDecl:
 			c.declareGlobal(mi, x)
 		}
 	}
+}
+
+// sameSourceFile reports whether two source positions belong to the same file.
+func sameSourceFile(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// typeRefKey renders a syntactic type reference into a canonical key used to
+// match out-of-class definitions against their in-class declarations.
+func typeRefKey(t *ast.TypeRef) string {
+	if t == nil {
+		return ""
+	}
+	switch t.Kind {
+	case ast.TypePointer:
+		return typeRefKey(t.Elem) + "*"
+	case ast.TypeOptional:
+		return typeRefKey(t.Elem) + "?"
+	case ast.TypeTuple:
+		var parts []string
+		for _, a := range t.Args {
+			parts = append(parts, typeRefKey(a))
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	case ast.TypeFunc:
+		var ps []string
+		for _, p := range t.ParamTypes {
+			ps = append(ps, typeRefKey(p))
+		}
+		return "(" + strings.Join(ps, ",") + ")->" + typeRefKey(t.Result)
+	}
+	s := t.Name
+	if len(t.Args) > 0 {
+		var parts []string
+		for _, a := range t.Args {
+			parts = append(parts, typeRefKey(a))
+		}
+		s += "<" + strings.Join(parts, ",") + ">"
+	}
+	if t.Ptr {
+		s += "*"
+	}
+	if t.Optional {
+		s += "?"
+	}
+	return s
+}
+
+func sameRawParams(a, b *ast.FuncDecl) bool {
+	if len(a.Params) != len(b.Params) {
+		return false
+	}
+	for i := range a.Params {
+		if a.Params[i].Variadic != b.Params[i].Variadic {
+			return false
+		}
+		if typeRefKey(a.Params[i].Type) != typeRefKey(b.Params[i].Type) {
+			return false
+		}
+	}
+	return true
+}
+
+func outOfClassDisplayName(d *ast.FuncDecl) string {
+	switch {
+	case d.IsDtor:
+		return d.Receiver + "::~" + d.Receiver
+	case d.IsCtor:
+		return d.Receiver + "::" + d.Receiver
+	case d.Operator != "":
+		return d.Receiver + "::operator" + d.Operator
+	default:
+		return d.Receiver + "::" + d.Name
+	}
+}
+
+// memberNameExists reports whether the class declares any member with the same
+// name/operator as d, regardless of signature.
+func (c *Checker) memberNameExists(td *TypeDef, d *ast.FuncDecl) bool {
+	if d.IsDtor {
+		return td.Dtor != nil
+	}
+	if d.IsCtor {
+		return len(td.Ctors) > 0
+	}
+	for _, m := range td.OwnMethods {
+		if d.Operator != "" {
+			if m.Operator == d.Operator {
+				return true
+			}
+		} else if m.Operator == "" && m.Name == d.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// findClassDeclElsewhere searches other modules for a class declaration named
+// name, so cross-file out-of-class implementations can be diagnosed precisely.
+func (c *Checker) findClassDeclElsewhere(mi *ModuleInfo, name string) *ast.ClassDecl {
+	for _, om := range c.Info.Modules {
+		if om == mi || om.File == nil {
+			continue
+		}
+		for _, d := range om.File.Decls {
+			if cd, ok := d.(*ast.ClassDecl); ok && cd.Name == name {
+				return cd
+			}
+		}
+	}
+	return nil
+}
+
+// matchMemberForOutOfClass finds the in-class declaration matching an
+// out-of-class member definition by name, parameter types and return type.
+func (c *Checker) matchMemberForOutOfClass(td *TypeDef, d *ast.FuncDecl) *FuncInfo {
+	var cands []*FuncInfo
+	switch {
+	case d.IsDtor:
+		if td.Dtor != nil {
+			cands = append(cands, td.Dtor)
+		}
+	case d.IsCtor:
+		cands = append(cands, td.Ctors...)
+	default:
+		for _, m := range td.OwnMethods {
+			if m == nil || m.IsCtor || m.IsDtor {
+				continue
+			}
+			if d.Operator != "" {
+				if m.Operator != d.Operator {
+					continue
+				}
+			} else if m.Operator != "" || m.Name != d.Name {
+				continue
+			}
+			cands = append(cands, m)
+		}
+	}
+	for _, cand := range cands {
+		if !sameRawParams(cand.Decl, d) {
+			continue
+		}
+		if !d.IsCtor && !d.IsDtor && typeRefKey(cand.Decl.ReturnType) != typeRefKey(d.ReturnType) {
+			continue
+		}
+		return cand
+	}
+	return nil
+}
+
+// declareOutOfClassFunc binds an out-of-class member definition
+// (`T C::f(...) { ... }`, `C::C(...)`, `C::~C()`, `T C::operator+(...)`) to
+// the matching declaration inside its class. The class must be declared in the
+// same source file.
+func (c *Checker) declareOutOfClassFunc(mi *ModuleInfo, d *ast.FuncDecl) {
+	disp := outOfClassDisplayName(d)
+	td := mi.Types[d.Receiver]
+	if td == nil || td.Class == nil {
+		if cd := c.findClassDeclElsewhere(mi, d.Receiver); cd != nil {
+			c.diagAt(d, "out-of-class implementation of %q must be in the same file as class %q", disp, d.Receiver)
+			return
+		}
+		c.diagAt(d, "cannot implement member of unknown class %q", d.Receiver)
+		return
+	}
+	if td.Kind == "struct" {
+		c.diagAt(d, "struct %q cannot declare methods, constructors or destructors", d.Receiver)
+		return
+	}
+	if td.Kind == "interface" {
+		c.diagAt(d, "interface %q cannot have out-of-class method implementations", d.Receiver)
+		return
+	}
+	if td.Mod != mi || !sameSourceFile(td.Class.Span().Start.File, d.Span().Start.File) {
+		c.diagAt(d, "out-of-class implementation of %q must be in the same file as class %q", disp, d.Receiver)
+		return
+	}
+	if d.Body == nil {
+		c.diagAt(d, "out-of-class declaration of %q requires a body", disp)
+		return
+	}
+	cand := c.matchMemberForOutOfClass(td, d)
+	if cand == nil {
+		if c.memberNameExists(td, d) {
+			c.diagAt(d, "out-of-class definition of %q does not match any declaration in class %q", disp, d.Receiver)
+		} else {
+			c.diagAt(d, "class %q has no member named %q to implement", d.Receiver, strings.TrimPrefix(disp, d.Receiver+"::"))
+		}
+		return
+	}
+	if cand.Decl.ConstMethod != d.ConstMethod {
+		c.diagAt(d, "out-of-class definition of %q does not match its declaration in class %q", disp, d.Receiver)
+		return
+	}
+	if cand.Decl.Body != nil {
+		c.diagAt(d, "redefinition of %q", disp)
+		return
+	}
+	// Bind the out-of-class body and initializer list onto the in-class
+	// declaration so body checking, `this` binding and code generation treat
+	// it exactly like an inline-defined member.
+	cand.Decl.Body = d.Body
+	cand.Decl.InitList = d.InitList
+	cand.Decl.Params = d.Params
+	cand.IsForward = false
+	c.Info.Funcs[d] = cand
+	// Clear the top-level copy so AST walks (monomorphization, lambda
+	// collection) only visit the linked body once through the class.
+	d.Body = nil
+	d.InitList = nil
 }
 
 func (c *Checker) declareAlias(mi *ModuleInfo, d *ast.TypeAliasDecl) {
@@ -350,7 +575,7 @@ func (c *Checker) declareFunc(mi *ModuleInfo, recv *TypeDef, d *ast.FuncDecl) *F
 }
 
 func recvClassName(recv *TypeDef, d *ast.FuncDecl) string {
-	if recv == nil {
+	if recv == nil || d == nil || d.Name == "" {
 		return ""
 	}
 	if d.IsCtor {
@@ -467,6 +692,11 @@ func (c *Checker) resolveModuleTypes(mi *ModuleInfo) {
 				c.resolveFuncSig(mi, td, x.Destructor, nil)
 			}
 		case *ast.FuncDecl:
+			// Out-of-class member definitions are bound to the class member's
+			// FuncInfo and resolved as part of the class above.
+			if fi := c.Info.Funcs[x]; fi != nil && fi.Decl != nil && fi.Decl != x {
+				continue
+			}
 			c.resolveFuncSig(mi, nil, x, nil)
 		case *ast.VarDecl:
 			vi := mi.Globals[x.Name]

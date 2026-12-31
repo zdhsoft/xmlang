@@ -276,6 +276,10 @@ func (g *gen) emitRuntimeDecls() {
 		"declare ptr @xm_vec_clone(ptr)",
 		"declare i64 @xm_vec_contains(ptr, ptr, i64)",
 		"declare void @xm_vec_pop_to(ptr, ptr)",
+		"declare i64 @xm_vec_pop_i64(ptr)",
+		"declare double @xm_vec_pop_f64(ptr)",
+		"declare ptr @xm_vec_pop_ref(ptr)",
+		"declare i64 @xm_vec_pop_bool(ptr)",
 		"declare ptr @xm_array_new(i64, i64, i64)",
 		"declare ptr @xm_array_get(ptr, i64)",
 		"declare void @xm_array_set(ptr, i64, ptr)",
@@ -332,6 +336,7 @@ func (g *gen) emitRuntimeDecls() {
 		"declare ptr @xm_box_string(ptr)",
 		"declare ptr @xm_box_decimal(ptr)",
 		"declare ptr @xm_box_obj(ptr)",
+		"declare ptr @xm_box_ptr(ptr)",
 		"declare ptr @xm_box_to_string(ptr)",
 		"declare ptr @xm_box_to_string_public(ptr)",
 		"declare i64 @xm_box_type_id(ptr)",
@@ -346,11 +351,14 @@ func (g *gen) emitRuntimeDecls() {
 		"declare i64 @xm_box_to_bool(ptr)",
 		"declare void @xm_print_str(ptr, i64)",
 		"declare void @xm_print_i64(i64, i64)",
+		"declare void @xm_print_ptr(ptr, i64)",
 		"declare void @xm_print_f64(double, i64)",
 		"declare void @xm_print_bool(i64, i64)",
 		"declare void @xm_print_char(i64, i64)",
+		"declare void @xm_print_u64(i64, i64)",
 		"declare void @xm_print_dec(ptr, i64)",
 		"declare void @xm_print_obj(ptr, i64)",
+		"declare void @xm_box_to_string_print(ptr, i64)",
 		"declare void @xm_print_nl(i64)",
 		"declare void @xm_flush(i64)",
 		"declare ptr @xm_obj_to_string(ptr)",
@@ -374,6 +382,7 @@ func (g *gen) emitRuntimeDecls() {
 		"@xm_ti_string = external global %struct.XmTypeInfo",
 		"declare void @xm_register_enum_info(i64, ptr, ptr, i64)",
 		"declare ptr @xm_enum_name(i64, i64)",
+		"declare ptr @xm_enum_to_string(i64, i64)",
 		"declare i64 @xm_enum_count(i64)",
 		"declare ptr @xm_dec_from_i64(i64)",
 		"declare ptr @xm_dec_from_str(ptr)",
@@ -555,7 +564,7 @@ func (g *gen) emitTypeDescriptors() {
 		}
 		dtorSym := "null"
 		if td.Dtor != nil {
-			dtorSym = xm.StringCat("ptr @", g.funcName(td.Dtor))
+			dtorSym = xm.StringCat("@", g.funcName(td.Dtor))
 		}
 		methodSym := "null"
 		methods := g.methodEntries(td)
@@ -1093,6 +1102,8 @@ func runtimeTypeID(t *types.Type) int64 {
 	switch t.Kind {
 	case types.KindNil:
 		return 0
+	case types.KindPointer:
+		return 26
 	case types.KindBool:
 		return 2
 	case types.KindByte:

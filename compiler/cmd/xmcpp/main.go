@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/xmcpp/xmcpp/compiler/driver"
+	"github.com/xmcpp/xmcpp/compiler/repl"
 	"github.com/zdhsoft/xmutilsgo/xm"
 )
 
@@ -18,6 +19,7 @@ Usage:
   xmcpp run <file.xmcpp> [args]   compile and run
   xmcpp build <file.xmcpp> ...    compile to standalone executable
   xmcpp check <file.xmcpp>        type-check only
+  xmcpp repl                      start interactive REPL (also xmcpp on a TTY)
   xmcpp --emit-llvm <file>        print LLVM IR
   xmcpp --help                    show this help
 
@@ -29,6 +31,9 @@ Compile switches:
 
 func main() {
 	if len(os.Args) < 2 {
+		if repl.IsTerminal(os.Stdin) {
+			os.Exit(repl.Run(driver.Options{}))
+		}
 		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(2)
 	}
@@ -92,8 +97,10 @@ func main() {
 	}
 
 	if cmd == "repl" {
-		fmt.Fprintln(os.Stderr, "repl is not implemented yet")
-		os.Exit(1)
+		os.Exit(repl.Run(opts))
+	}
+	if len(files) == 0 && cmd == "" && repl.IsTerminal(os.Stdin) {
+		os.Exit(repl.Run(opts))
 	}
 	if len(files) == 0 {
 		fmt.Fprint(os.Stderr, usageText)

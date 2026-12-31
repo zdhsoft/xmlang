@@ -14,7 +14,7 @@
 | 编号 | 语法糖 | 语法形式 | 等价/作用 |
 |------|--------|----------|-----------|
 | 2.1 | 类型推断 | `auto x = expr;` | 编译器根据右侧推断变量类型 |
-| 2.2 | 短变量声明 | `x := expr;` | 等价于 `auto x = expr;` |
+| 2.2 | 短变量声明 | `x := expr;`（**不支持**） | 不支持；请改用 `auto x = expr;` |
 | 2.3 | 常量 | `const T NAME = expr;` | 不可修改的编译期/语言级常量 |
 | 2.4 | 初始化列表 | `T v{...};` | 直接用花括号构造聚合或容器 |
 | 2.5 | 条件声明 | `if (auto n = expr)` | 声明变量并同时判断其真值 |
@@ -98,47 +98,29 @@ void main() {
 
 - `auto` 让编译器根据右侧表达式推断类型。
 - 可与显式类型标注组合使用（如 `auto a: i32 = 42;`）。
-- 是短变量声明 `:=` 的完整写法。
+- 这是变量声明的推荐写法；`:=` 短变量声明不受支持。
 - 来源：`language-spec.md` §5.2；`requirements.md` §7。
 
 ---
 
-### 2.2 短变量声明 `:=`
+### 2.2 短变量声明 `:=`（不支持）
 
-**语法**
+xmcpp **不支持** Go 风格的 `:=` 短变量声明语法。若在语句或 `for` 初始化中使用 `:=`，编译器会报错：
 
-```xmcpp
-name := expr;
+```
+error: ':=' is not supported; use 'auto x = ...'
 ```
 
-**等价写法**
+**正确写法**
 
 ```xmcpp
-auto name = expr;
+auto name = "xmcpp";
+auto count = 0;
+auto point = Point{1.0, 2.0};
 ```
 
-**示例**
-
-```xmcpp
-struct Point {
-    f64 x;
-    f64 y;
-};
-
-void main() {
-    name := "xmcpp";
-    count := 0;
-    point := Point{1.0, 2.0};
-
-    println(`${name} ${count} ${point.x} ${point.y}`);
-}
-```
-
-**规则**
-
-- `:=` 只能用于声明**新变量**，不能用来给已有变量重新赋值。
-- 类型由右侧表达式推断。
-- 参考：`requirements.md` §19.1。
+- 请使用 `auto x = expr;`（或显式类型 `Type x = expr;`）声明变量。
+- 参考：`language-spec.md` §5.2；`requirements.md` §19.1。
 
 ---
 
@@ -2136,8 +2118,8 @@ public:
 }
 
 void main() {
-    name := "xmcpp";                                 // 短变量声明
-    version := 1;
+    auto name = "xmcpp";                             // 类型推断
+    auto version = 1;
     println(`Hello ${name}, version ${version}`);    // 模板字符串
 
     auto nums = vector<i32>{1, 2, 3};                // 初始化列表

@@ -39,6 +39,9 @@ func (p *Parser) parseStmt() ast.Stmt {
 		p.pos++
 		return &ast.EmptyStmt{Base: ast.Base{Range: ast.Span{Start: t.Pos, End: t.Pos}}}
 	case lexer.TokLBrace:
+		if p.looksLikeObjectAssignDestructure() {
+			return p.parseDestructure(true)
+		}
 		return p.parseBlock()
 	case lexer.TokIf:
 		return p.parseIf()
@@ -102,10 +105,23 @@ func (p *Parser) parseStmt() ast.Stmt {
 		p.expect(lexer.TokSemicolon)
 		return &ast.YieldStmt{Base: ast.Base{Range: spanTo(t, t.Pos)}}
 	case lexer.TokConst:
+		if p.peek(1).Kind == lexer.TokLBracket && p.looksLikeDestructureFrom(1) {
+			return p.parseDestructure(false)
+		}
+		if p.peek(1).Kind == lexer.TokLBrace && p.looksLikeObjectDestructureFrom(1) {
+			return p.parseDestructure(false)
+		}
 		vd := p.parseLocalVarDecl(decorators, true)
 		return &ast.DeclStmt{Base: ast.Base{Range: vd.Base.Range}, Decl: vd}
 	case lexer.TokAuto:
 		return p.parseAutoStmt(decorators)
+	case lexer.TokLBracket:
+		if p.looksLikePositionalAssignDestructure() {
+			return p.parseDestructure(true)
+		}
+		if p.looksLikePositionalTypedDestructure() {
+			return p.parseTypedDestructure()
+		}
 	case lexer.TokType:
 		ta := p.parseTypeAliasDecl(false, decorators)
 		return &ast.DeclStmt{Base: ast.Base{Range: ta.Range}, Decl: ta}
@@ -130,12 +146,14 @@ func (p *Parser) parseStmt() ast.Stmt {
 			}
 			return ls
 		}
-		// Short variable declaration `name := expr;` or generic `name<T> := ...`.
+		// Short variable declaration `name := expr;` is not supported.
 		if p.peek(1).Kind == lexer.TokColonEq {
+			eq := p.peek(1)
+			p.errorf(eq.Pos.Line, eq.Pos.Col, "':=' is not supported; use 'auto %s = ...'", t.Lit)
 			p.pos += 2
 			init := p.parseExpr()
 			p.expect(lexer.TokSemicolon)
-			vd := &ast.VarDecl{Name: t.Lit, Auto: true, Short: true, Init: init, Base: ast.Base{Range: spanTo(t, t.Pos)}, Decorators: decorators}
+			vd := &ast.VarDecl{Name: t.Lit, Auto: true, Init: init, Base: ast.Base{Range: spanTo(t, t.Pos)}, Decorators: decorators}
 			if vd.Init != nil {
 				vd.Range.End = vd.Init.Span().End
 			}
@@ -357,8 +375,12 @@ func (p *Parser) parseAutoStmt(decorators []ast.Decorator) ast.Stmt {
 }
 
 func (p *Parser) looksLikeDestructure() bool {
-	// auto [a, b] = expr;
-	i := p.pos + 2
+	return p.looksLikeDestructureFrom(p.pos + 1)
+}
+
+func (p *Parser) looksLikeDestructureFrom(start int) bool {
+	// auto [a, b] = expr; (or const [a, b] = expr; when start points at '[')
+	i := start + 1
 	depth := 1
 	for i < len(p.toks) {
 		k := p.toks[i].Kind
@@ -378,7 +400,11 @@ func (p *Parser) looksLikeDestructure() bool {
 }
 
 func (p *Parser) looksLikeObjectDestructure() bool {
-	i := p.pos + 2
+	return p.looksLikeObjectDestructureFrom(p.pos + 1)
+}
+
+func (p *Parser) looksLikeObjectDestructureFrom(start int) bool {
+	i := start + 1
 	depth := 1
 	for i < len(p.toks) {
 		k := p.toks[i].Kind
@@ -397,9 +423,111 @@ func (p *Parser) looksLikeObjectDestructure() bool {
 	return false
 }
 
+// looksLikePositionalAssignDestructure matches `[a, b] = expr;` when every
+// pattern element is a simple identifier.
+func (p *Parser) looksLikePositionalAssignDestructure() bool {
+	start := p.pos
+	i := start + 1
+	expectName := true
+	for i < len(p.toks) {
+		k := p.toks[i].Kind
+		if k == lexer.TokRBracket {
+			return expectName == false && i+1 < len(p.toks) && p.toks[i+1].Kind == lexer.TokAssign
+		}
+		if expectName {
+			if k != lexer.TokIdent {
+				return false
+			}
+			expectName = false
+		} else {
+			if k == lexer.TokComma {
+				expectName = true
+			} else {
+				return false
+			}
+		}
+		i++
+	}
+	return false
+}
+
+// looksLikePositionalTypedDestructure matches `[i32, string] [a, b] = expr;`.
+func (p *Parser) looksLikePositionalTypedDestructure() bool {
+	i := p.pos + 1
+	depth := 1
+	for i < len(p.toks) && depth > 0 {
+		switch p.toks[i].Kind {
+		case lexer.TokLBracket:
+			depth++
+		case lexer.TokRBracket:
+			depth--
+		}
+		i++
+	}
+	if depth != 0 || i >= len(p.toks) || p.toks[i].Kind != lexer.TokLBracket {
+		return false
+	}
+	// Reuse the assignment pattern lookahead on the second bracket group.
+	saved := p.pos
+	p.pos = i
+	ok := p.looksLikePositionalAssignDestructure()
+	p.pos = saved
+	return ok
+}
+
+// parseTypedDestructure parses `[T1, T2] [a, b] = expr;`.
+func (p *Parser) parseTypedDestructure() *ast.DestructureStmt {
+	tr := p.parseTypeRef()
+	if tr == nil || tr.Kind != ast.TypeTuple {
+		pos := p.tok().Pos
+		if tr != nil {
+			pos = tr.Span().Start
+		}
+		p.errorf(pos.Line, pos.Col, "expected tuple type in destructuring")
+	}
+	return p.parseDestructureTail(false, tr)
+}
+
+// looksLikeObjectAssignDestructure matches `{x, y} = expr;` or `{x: a} = expr;`.
+func (p *Parser) looksLikeObjectAssignDestructure() bool {
+	i := p.pos + 1
+	expectName := true
+	for i < len(p.toks) {
+		k := p.toks[i].Kind
+		if k == lexer.TokRBrace {
+			return expectName == false && i+1 < len(p.toks) && p.toks[i+1].Kind == lexer.TokAssign
+		}
+		if expectName {
+			if k != lexer.TokIdent {
+				return false
+			}
+			expectName = false
+			if i+1 < len(p.toks) && p.toks[i+1].Kind == lexer.TokColon {
+				i += 2
+				if i >= len(p.toks) || p.toks[i].Kind != lexer.TokIdent {
+					return false
+				}
+			}
+			i++
+			continue
+		}
+		if k == lexer.TokComma {
+			expectName = true
+			i++
+			continue
+		}
+		return false
+	}
+	return false
+}
+
 func (p *Parser) parseDestructure(assign bool) *ast.DestructureStmt {
+	return p.parseDestructureTail(assign, nil)
+}
+
+func (p *Parser) parseDestructureTail(assign bool, typ *ast.TypeRef) *ast.DestructureStmt {
 	start := p.tok()
-	ds := &ast.DestructureStmt{Assign: assign}
+	ds := &ast.DestructureStmt{Assign: assign, Type: typ}
 	if p.eat(lexer.TokAuto) {
 		// consume
 	} else if p.eat(lexer.TokConst) {
@@ -672,11 +800,14 @@ func (p *Parser) looksLikeRangeFor() bool {
 
 func (p *Parser) parseForInit() ast.Stmt {
 	t := p.tok()
-	// `for (int i = 0; ...)` / `for (auto i = 0; ...)` / `for (i := 0; ...)`
+	// `for (int i = 0; ...)` / `for (auto i = 0; ...)`
+	// Short variable declaration `for (i := 0; ...)` is not supported.
 	if t.Kind == lexer.TokIdent && p.peek(1).Kind == lexer.TokColonEq {
+		eq := p.peek(1)
+		p.errorf(eq.Pos.Line, eq.Pos.Col, "':=' is not supported; use 'auto %s = ...'", t.Lit)
 		p.pos += 2
 		init := p.parseExpr()
-		vd := &ast.VarDecl{Name: t.Lit, Auto: true, Short: true, Init: init, Base: ast.Base{Range: spanTo(t, init.Span().End)}}
+		vd := &ast.VarDecl{Name: t.Lit, Auto: true, Init: init, Base: ast.Base{Range: spanTo(t, init.Span().End)}}
 		return &ast.DeclStmt{Base: ast.Base{Range: vd.Base.Range}, Decl: vd}
 	}
 	if t.Kind == lexer.TokAuto || lexer.IsTypeKeyword(t.Kind) || t.Kind == lexer.TokIdent || t.Kind == lexer.TokPromise {

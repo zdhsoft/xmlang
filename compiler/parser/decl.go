@@ -533,6 +533,7 @@ func (p *Parser) parseMethodDecl(cd *ast.ClassDecl, access string, decorators []
 	fd.ReturnType = p.parseTypeRef()
 	if p.eat(lexer.TokOperator) {
 		fd.Operator = p.parseOperatorName()
+		fd.Name = "operator" + fd.Operator
 	} else {
 		nameTok := p.expect(lexer.TokIdent)
 		fd.Name = nameTok.Lit
@@ -839,12 +840,76 @@ func (p *Parser) parseFuncOrVarDecl(exported bool, decorators []ast.Decorator) a
 			mods.Extern = true
 			p.pos++
 			continue
+		case lexer.TokVirtual:
+			mods.Virtual = true
+			p.pos++
+			continue
+		case lexer.TokOverride:
+			mods.Override = true
+			p.pos++
+			continue
+		case lexer.TokFinal:
+			mods.Final = true
+			p.pos++
+			continue
 		}
 		break
 	}
 	if p.at(lexer.TokConst) {
 		// `const int x = ...;` at top level without `export` handled by parseVarDecl.
 		return p.parseVarDecl(exported, true, decorators)
+	}
+	// Out-of-class destructor: `ClassName::~ClassName() { ... }`.
+	if p.at(lexer.TokIdent) && p.peek(1).Kind == lexer.TokColonColon && p.peek(2).Kind == lexer.TokTilde && p.peek(3).Kind == lexer.TokIdent && p.peek(4).Kind == lexer.TokLParen {
+		clsTok := p.tok()
+		dnTok := p.peek(3)
+		if clsTok.Lit != dnTok.Lit {
+			p.errorf(dnTok.Pos.Line, dnTok.Pos.Col, "destructor name %q does not match class %q", dnTok.Lit, clsTok.Lit)
+		}
+		p.pos += 3
+		p.pos++ // consume destructor identifier after '~'
+		fd := &ast.FuncDecl{
+			Name:         dnTok.Lit,
+			Receiver:     clsTok.Lit,
+			IsDtor:       true,
+			DestructorNm: "~" + dnTok.Lit,
+			Export:       exported,
+			Decorators:   decorators,
+			Async:        mods.Async,
+			Static:       mods.Static,
+			Extern:       mods.Extern,
+			Virtual:      mods.Virtual,
+			Override:     mods.Override,
+			Final:        mods.Final,
+			ModName:      p.file,
+		}
+		p.parseFuncSigRest(fd, nil)
+		fd.Range = spanFrom(start, p.tok().Pos)
+		return fd
+	}
+	// Out-of-class constructor: `ClassName::ClassName(...) [ : init_list ] { ... }`.
+	if p.at(lexer.TokIdent) && p.peek(1).Kind == lexer.TokColonColon && p.peek(2).Kind == lexer.TokIdent && p.tok().Lit == p.peek(2).Lit && p.peek(3).Kind == lexer.TokLParen {
+		clsTok := p.tok()
+		nameTok := p.peek(2)
+		p.pos += 2
+		p.pos++ // consume constructor identifier
+		fd := &ast.FuncDecl{
+			Name:       nameTok.Lit,
+			Receiver:   clsTok.Lit,
+			IsCtor:     true,
+			Export:     exported,
+			Decorators: decorators,
+			Async:      mods.Async,
+			Static:     mods.Static,
+			Extern:     mods.Extern,
+			Virtual:    mods.Virtual,
+			Override:   mods.Override,
+			Final:      mods.Final,
+			ModName:    p.file,
+		}
+		p.parseFuncSigRest(fd, nil)
+		fd.Range = spanFrom(start, p.tok().Pos)
+		return fd
 	}
 	// Need lookahead to distinguish `Type name(` from `Type name;` / `Type name =`.
 	save := p.pos
@@ -861,6 +926,40 @@ func (p *Parser) parseFuncOrVarDecl(exported bool, decorators []ast.Decorator) a
 		}
 		p.parseFuncSigRest(fd, nil)
 		fd.Range = spanFrom(start, nameTok.Pos)
+		return fd
+	}
+	// Out-of-class member function or operator:
+	// `ReturnType ClassName::method(args...) { ... }` /
+	// `ReturnType ClassName::operator+(args...) { ... }`.
+	if nameTok.Kind == lexer.TokIdent && p.peek(1).Kind == lexer.TokColonColon {
+		clsTok := nameTok
+		p.pos += 2 // consume class name and '::'
+		fd := &ast.FuncDecl{
+			Receiver:   clsTok.Lit,
+			ReturnType: retType,
+			Export:     exported,
+			Decorators: decorators,
+			Async:      mods.Async,
+			Static:     mods.Static,
+			Extern:     mods.Extern,
+			Virtual:    mods.Virtual,
+			Override:   mods.Override,
+			Final:      mods.Final,
+			ModName:    p.file,
+		}
+		if p.at(lexer.TokOperator) {
+			p.pos++
+			fd.Operator = p.parseOperatorName()
+			fd.Name = "operator" + fd.Operator
+		} else {
+			mn := p.expect(lexer.TokIdent)
+			fd.Name = mn.Lit
+		}
+		if p.at(lexer.TokLt) {
+			fd.TypeParams, _ = p.parseTypeParams()
+		}
+		p.parseFuncSigRest(fd, nil)
+		fd.Range = spanFrom(start, p.tok().Pos)
 		return fd
 	}
 	if nameTok.Kind != lexer.TokIdent {
@@ -1007,9 +1106,17 @@ func (p *Parser) parseTypeArgs() ([]*ast.TypeRef, ast.Span) {
 		}
 	}
 	if p.at(lexer.TokShr) {
-		// Split '>>' into two '>' tokens.
+		// Split '>>' into two '>' tokens: one closes the current argument
+		// list, and the other remains for the enclosing type argument list.
 		t := p.tok()
-		p.toks[p.pos] = lexer.Token{Kind: lexer.TokGt, Lit: ">", Pos: ast.Pos{File: t.Pos.File, Line: t.Pos.Line, Col: t.Pos.Col + 1, Offset: t.Pos.Offset + 1, Len: 1}}
+		gt1 := lexer.Token{Kind: lexer.TokGt, Lit: ">", Pos: t.Pos}
+		gt2Pos := t.Pos
+		gt2Pos.Col++
+		gt2Pos.Offset++
+		gt2 := lexer.Token{Kind: lexer.TokGt, Lit: ">", Pos: gt2Pos}
+		p.toks[p.pos] = gt1
+		p.toks = append(p.toks[:p.pos+1], append([]lexer.Token{gt2}, p.toks[p.pos+1:]...)...)
+		p.pos++
 	} else {
 		p.expect(lexer.TokGt)
 	}

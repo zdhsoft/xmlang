@@ -977,8 +977,12 @@ func (g *gen) emitCompare(x *ast.BinaryExpr) (string, *types.Type) {
 			cond = "ne"
 		}
 		c.emit(xm.StringCat("  ", r1, " = icmp ", cond, " ptr ", lv, ", ", rv))
-		g.dropRef(lv)
-		g.dropRef(rv)
+		if isRefType(lvt) {
+			g.dropRef(lv)
+		}
+		if isRefType(rvt) {
+			g.dropRef(rv)
+		}
 		return r1, types.Bool
 	}
 	// Decimal comparison.
@@ -1343,6 +1347,11 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 	if dst.Kind == types.KindUnknown {
 		return g.boxValue(val, src)
 	}
+	// numeric -> decimal: call the decimal constructors instead of emitting
+	// integer/float casts to the decimal pointer representation.
+	if dst.Kind == types.KindDecimal {
+		return g.toDecimal(val, src)
+	}
 	// numeric conversions.
 	if src.IsNumeric() && dst.IsNumeric() {
 		sl, dl := g.llType(src), g.llType(dst)
@@ -1390,10 +1399,6 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 		}
 		return t
 	}
-	// string conversions.
-	if dst.Kind == types.KindString && src.Kind != types.KindString && src.Kind != types.KindUnknown {
-		return g.toStringValue(val, src)
-	}
 	// nil -> optional<T>: construct an empty optional.
 	if src.Kind == types.KindNil && dst.Kind == types.KindOptional {
 		elem := dst.Elem
@@ -1410,6 +1415,15 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 		c := g.curFn
 		c.emit(xm.StringCat("  ", r, " = call ptr @xm_opt_new(i64 ", xm.I(sz), ", i64 ", xm.I(ref), ", ptr null)"))
 		return r
+	}
+	// nil assigned to a reference or pointer type is a null pointer; keep it
+	// from falling through to string/numeric conversion paths.
+	if src.Kind == types.KindNil && (isRefType(dst) || dst.Kind == types.KindPointer) {
+		return "null"
+	}
+	// string conversions.
+	if dst.Kind == types.KindString && src.Kind != types.KindString && src.Kind != types.KindUnknown {
+		return g.toStringValue(val, src)
 	}
 	// scalar -> optional wrap.
 	if dst.Kind == types.KindOptional {
@@ -1497,9 +1511,10 @@ func (g *gen) toStringValue(val string, t *types.Type) string {
 		c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_from_u64(i64 ", ext, ")"))
 		return r
 	case types.KindEnum:
-		// Use enum name lookup via runtime; simpler numeric fallback.
 		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_from_i64(i64 ", val, ")"))
+		tid := runtimeTypeID(t)
+		ext := g.extendTo64(val, t, true)
+		c.emit(xm.StringCat("  ", r, " = call ptr @xm_enum_to_string(i64 ", xm.I(tid), ", i64 ", ext, ")"))
 		return r
 	case types.KindInt:
 		ext := g.extendTo64(val, t, true)
@@ -1663,9 +1678,9 @@ func (g *gen) boxValue(val string, t *types.Type) string {
 	switch t.Kind {
 	case types.KindUnknown, types.KindNil:
 		return val
-	case types.KindClass, types.KindStruct, types.KindInterface, types.KindEnum,
+	case types.KindClass, types.KindStruct, types.KindInterface,
 		types.KindVector, types.KindArray, types.KindMap, types.KindSet, types.KindOptional,
-		types.KindPromise, types.KindFunc:
+		types.KindPromise, types.KindFunc, types.KindTuple:
 		r := c.temp()
 		tid := runtimeTypeID(t)
 		if tid == 18 && t.Kind == types.KindFunc {
@@ -1680,6 +1695,10 @@ func (g *gen) boxValue(val string, t *types.Type) string {
 	case types.KindDecimal:
 		r := c.temp()
 		c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_decimal(ptr ", val, ")"))
+		return r
+	case types.KindPointer:
+		r := c.temp()
+		c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_ptr(ptr ", val, ")"))
 		return r
 	case types.KindBool:
 		i := c.temp()
@@ -1744,9 +1763,13 @@ func (g *gen) unboxValue(box string, t *types.Type) string {
 	switch t.Kind {
 	case types.KindUnknown, types.KindNil:
 		return box
+	case types.KindPointer:
+		r := c.temp()
+		c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_get_ref(ptr ", box, ", i64 26)"))
+		return r
 	case types.KindString, types.KindDecimal, types.KindClass, types.KindStruct,
 		types.KindInterface, types.KindVector, types.KindArray, types.KindMap,
-		types.KindSet, types.KindOptional, types.KindPromise, types.KindFunc, types.KindEnum:
+		types.KindSet, types.KindOptional, types.KindPromise, types.KindFunc, types.KindTuple:
 		r := c.temp()
 		c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_get_ref(ptr ", box, ", i64 ", xm.I(tid), ")"))
 		return r
@@ -3332,6 +3355,8 @@ func (g *gen) emitFuncValueCall(x *ast.CallExpr, ci *checker.CallInfo, resT *typ
 			if sl := g.lookupVar(id.Var); sl != nil {
 				callee = g.loadVar(sl)
 				ct = id.Var.Type
+			} else if id.Var.Global || id.Var.Static {
+				callee, ct = g.loadGlobal(id.Var)
 			}
 		}
 		if callee == "" {
@@ -3608,9 +3633,17 @@ func (g *gen) printValue(val string, t *types.Type, toErr int64) {
 	case types.KindUint, types.KindByte:
 		i := g.extendTo64(val, t, false)
 		c.emit(xm.StringCat("  call void @xm_print_u64(i64 ", i, ", i64 ", xm.I(toErr), ")"))
-	case types.KindInt, types.KindEnum:
+	case types.KindInt:
 		i := g.extendTo64(val, t, true)
 		c.emit(xm.StringCat("  call void @xm_print_i64(i64 ", i, ", i64 ", xm.I(toErr), ")"))
+	case types.KindEnum:
+		s := g.toStringValue(val, t)
+		c.emit(xm.StringCat("  call void @xm_print_str(ptr ", s, ", i64 ", xm.I(toErr), ")"))
+		g.dropRef(s)
+	case types.KindPointer:
+		c.emit(xm.StringCat("  call void @xm_print_ptr(ptr ", val, ", i64 ", xm.I(toErr), ")"))
+	case types.KindNil:
+		c.emit(xm.StringCat("  call void @xm_print_ptr(ptr null, i64 ", xm.I(toErr), ")"))
 	default:
 		if isRefType(t) {
 			c.emit(xm.StringCat("  call void @xm_print_obj(ptr ", val, ", i64 ", xm.I(toErr), ")"))
@@ -4755,9 +4788,7 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 			c.emit(xm.StringCat("  ", r, " = call ptr @xm_dec_to_str(ptr ", v, ")"))
 			g.dropRef(v)
 		case types.KindEnum:
-			r = c.temp()
-			ext := g.extendTo64(v, vt, true)
-			c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_from_i64(i64 ", ext, ")"))
+			r = g.toStringValue(v, vt)
 		default:
 			if isRefType(vt) {
 				r = c.temp()

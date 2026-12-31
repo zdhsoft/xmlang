@@ -103,7 +103,7 @@ From highest to lowest precedence:
 | 12 | logical `||` (short-circuit) | left |
 | 13 | null coalescing `??` | right |
 | 14 | conditional `?:` | right |
-| 15 | assignment `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=`, short declaration `:=` | right |
+| 15 | assignment `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | right |
 
 ### 2.6 Type Aliases
 
@@ -421,13 +421,12 @@ Rules:
 ```xmcpp
 x = expr;                 // assignment
 x += expr;                // compound assignment
-name := expr;             // short variable declaration (new variable, type inferred)
-auto x = expr;            // equivalent explicit form
-auto x: Type = expr;      // explicit annotation
+auto x = expr;            // type-inferred declaration
+auto x: Type = expr;      // explicit annotation with type inference
 const i32 N = 10;         // constant
 ```
 
-- `:=` can only declare a new variable and infers the type from the right-hand side.
+- xmcpp does **not** support Go-style short variable declarations (`:=`); use `auto x = expr;` instead. Using `:=` is a compile-time error.
 - `const` values must be initialized at declaration and cannot be modified.
 - Initialization lists: `vector<i32> v{1, 2, 3};`, `array<i32, 4> a = {1, 2, 3, 4};`, `Point p{1.0, 2.0};`, `map<string, i32> m{{"a", 1}, {"b", 2}};`.
 - Multiple assignment (`a = b = c`) is right-associative.
@@ -894,6 +893,40 @@ private:
 - Constructors can be overloaded. Initializer lists run in declaration order of the fields.
 - Destructor syntax: `~ClassName() { ... }`; it runs when the object's reference count reaches zero, before memory is released.
 - Field default initializers are allowed: `i32 count = 0;`.
+
+#### Out-of-class member function definitions
+
+Like C++, a class member function may be declared inside the class and
+implemented outside the class body at file scope, using `ClassName::`:
+
+```xmcpp
+class Counter {
+public:
+    Counter(i32 v);
+    ~Counter();
+    i32 get() const;
+    void add(i32 n);
+    Counter operator+(Counter other) const;
+private:
+    i32 value;
+};
+
+Counter::Counter(i32 v) : value(v) {}
+Counter::~Counter() {}
+i32 Counter::get() const { return value; }
+void Counter::add(i32 n) { value += n; }
+Counter Counter::operator+(Counter other) const {
+    return Counter(value + other.value);
+}
+```
+
+Rules:
+
+- Supported for regular methods, constructors (including initializer lists), destructors and operator overloads.
+- The out-of-class definition must be in the **same source file** as the `class` declaration. Implementing a member of a class declared in another file/module is a compile-time error.
+- The member must first be declared inside the `class` (signature: name, parameter types, return type and `const` qualifier must match).
+- A member may be implemented either inside the class body or outside it, but not both; defining it twice is a compile-time error.
+- Out-of-class definitions may appear before or after the `class` declaration in the same file.
 
 ### 8.3 Access Control, this, static, and const
 

@@ -85,6 +85,7 @@ enum {
     XM_TYPE_STRING = 16,
     XM_TYPE_DECIMAL = 17,
     XM_TYPE_UNKNOWN = 18,
+    XM_TYPE_POINTER = 26,
     XM_TYPE_USER_BASE = 100
 };
 
@@ -1310,6 +1311,8 @@ void *xm_opt_get_or_nil(void *opt) {
     return ((XmOptional *)opt)->data;
 }
 
+XmString *xm_enum_name(int64_t type_id, int64_t value);
+
 /* ------------------------------------------------------------------ */
 /* Unknown / boxed values                                              */
 /* ------------------------------------------------------------------ */
@@ -1412,7 +1415,54 @@ int64_t xm_box_truthy(void *p) {
 /* Printing                                                            */
 /* ------------------------------------------------------------------ */
 
+static XmTypeInfo *xm_type_by_id(int64_t id);
+
+static int xm_repl_muted = 0;
+
+void xm_repl_set_mute(int64_t mute) {
+    xm_repl_muted = mute ? 1 : 0;
+}
+
+int64_t xm_repl_mute_guard(void) {
+    xm_repl_muted = 1;
+    return 0;
+}
+
+/* Print a string as a quoted, escaped REPL result (e.g. "hello\nworld"). */
+void xm_repl_print_quoted(XmString *s) {
+    if (xm_repl_muted) return;
+    FILE *f = stdout;
+    if (!s) {
+        fputs("nil\n", f);
+        fflush(f);
+        return;
+    }
+    fputc('"', f);
+    if (s->data) {
+        for (int64_t i = 0; i < s->byte_len; i++) {
+            unsigned char c = (unsigned char)s->data[i];
+            switch (c) {
+                case '"': fputs("\\\"", f); break;
+                case '\\': fputs("\\\\", f); break;
+                case '\n': fputs("\\n", f); break;
+                case '\r': fputs("\\r", f); break;
+                case '\t': fputs("\\t", f); break;
+                case '\b': fputs("\\b", f); break;
+                case '\f': fputs("\\f", f); break;
+                default:
+                    if (c < 0x20 || c == 0x7f) fprintf(f, "\\x%02x", c);
+                    else fputc((int)c, f);
+                    break;
+            }
+        }
+    }
+    fputc('"', f);
+    fputc('\n', f);
+    fflush(f);
+}
+
 static void write_all(FILE *f, const char *data, size_t len) {
+    if (xm_repl_muted) return;
     if (len == 0) return;
     if (fwrite(data, 1, len, f) != len) {
         /* ignore */
@@ -1448,6 +1498,18 @@ void xm_print_i64(int64_t v, int64_t to_err) {
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%lld", (long long)v);
     write_all(to_err ? stderr : stdout, buf, (size_t)n);
+}
+
+void xm_print_ptr(void *p, int64_t to_err) {
+    if (xm_repl_muted) return;
+    FILE *f = to_err ? stderr : stdout;
+    if (!p) {
+        write_all(f, "nil", 3);
+        return;
+    }
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%p", p);
+    write_all(f, buf, (size_t)n);
 }
 
 void xm_print_u64(uint64_t v, int64_t to_err) {
@@ -1507,9 +1569,24 @@ void xm_box_to_string_print(XmBox *b, int64_t to_err) {
         case XM_TYPE_U8: case XM_TYPE_U16: case XM_TYPE_U32: case XM_TYPE_U64: case XM_TYPE_U128:
         case XM_TYPE_BYTE:
             xm_print_u64((uint64_t)b->i, to_err); break;
+        case XM_TYPE_POINTER:
+            xm_print_ptr(b->obj, to_err); break;
         case XM_TYPE_STRING:
         case XM_TYPE_DECIMAL:
         default:
+		if (b->type_id >= XM_TYPE_USER_BASE && !b->obj) {
+			XmTypeInfo *bti = xm_type_by_id(b->type_id);
+			if (bti && bti->kind == XM_KIND_ENUM) {
+				XmString *s = xm_enum_name(b->type_id, b->i);
+				if (s) {
+					if (s->data && s->byte_len > 0) {
+						xm_print_str(s, to_err);
+					}
+					xm_release(s);
+					break;
+				}
+			}
+		}
             if (b->obj) {
                 XmTypeInfo *ti = xm_ti_of(b->obj);
                 if (ti == &xm_ti_string) {
@@ -1537,7 +1614,21 @@ XmString *xm_box_to_string(XmBox *b) {
         case XM_TYPE_U8: case XM_TYPE_U16: case XM_TYPE_U32: case XM_TYPE_U64: case XM_TYPE_U128:
         case XM_TYPE_BYTE:
             return xm_str_from_u64((uint64_t)b->i);
+        case XM_TYPE_POINTER: {
+            if (!b->obj) return xm_str_cstr("nil");
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%p", b->obj);
+            return xm_str_cstr(buf);
+        }
         default:
+			if (b->type_id >= XM_TYPE_USER_BASE && !b->obj) {
+				XmTypeInfo *bti = xm_type_by_id(b->type_id);
+				if (bti && bti->kind == XM_KIND_ENUM) {
+					XmString *s = xm_enum_name(b->type_id, b->i);
+					if (s && s->byte_len > 0) return s;
+					if (s) xm_release(s);
+				}
+			}
             if (b->obj) {
                 XmTypeInfo *ti = xm_ti_of(b->obj);
                 if (ti == &xm_ti_string) {
@@ -1552,6 +1643,7 @@ XmString *xm_box_to_string(XmBox *b) {
 }
 
 void xm_print_nl(int64_t to_err) {
+    if (xm_repl_muted) return;
     FILE *f = to_err ? stderr : stdout;
     fputc('\n', f);
     if (to_err) fflush(f);
@@ -1856,6 +1948,7 @@ XmString *runtime_stderr_name(void) { return xm_str_cstr("/dev/stderr"); }
 
 int64_t runtime_write(int64_t fd, XmString *data, int64_t offset) {
     if (!data) return -22;
+    if (xm_repl_muted && (fd == 1 || fd == 2)) return data->byte_len;
     if (offset < 0) return -22;
     int64_t len = data->byte_len;
     if (offset > len) return -22;
@@ -2156,6 +2249,13 @@ XmString *xm_enum_name(int64_t type_id, int64_t value) {
     return xm_str_cstr("");
 }
 
+XmString *xm_enum_to_string(int64_t type_id, int64_t value) {
+    XmString *s = xm_enum_name(type_id, value);
+    if (s && s->byte_len > 0) return s;
+    if (s) xm_release(s);
+    return xm_str_from_i64(value);
+}
+
 int64_t xm_enum_value_by_index(int64_t type_id, int64_t idx, int64_t *out) {
     for (int64_t i = 0; i < xm_enums_len; i++) {
         if (xm_enums[i].type_id == type_id) {
@@ -2238,6 +2338,14 @@ void *xm_box_f64_v(double v) { return xm_box_f64(XM_TYPE_F64, v); }
 void *xm_box_string(void *s) { return xm_box_ref(XM_TYPE_STRING, s); }
 void *xm_box_decimal(void *d) { return xm_box_ref(XM_TYPE_DECIMAL, d); }
 void *xm_box_obj(void *o) { return xm_box_ref(XM_TYPE_UNKNOWN, o); }
+void *xm_box_ptr(void *p) {
+    box_init();
+    XmBox *b = (XmBox *)xm_alloc((int64_t)sizeof(XmBox), &xm_ti_box);
+    b->type_id = XM_TYPE_POINTER;
+    b->obj = p;
+    b->is_ref = 0;
+    return b;
+}
 
 int64_t xm_box_is_type(void *b, int64_t tid) { return xm_box_is(b, tid); }
 int64_t xm_box_get_int(void *b, int64_t tid) { return xm_box_get_i64(b, tid); }
@@ -2268,7 +2376,7 @@ double xm_fmod(double a, double b) { return fmod(a, b); }
 void xm_nop(void) {}
 
 /* ensure printf-like debug for type ids */
-void xm_debug_print_i64(int64_t v) { printf("%lld\n", (long long)v); }
+void xm_debug_print_i64(int64_t v) { if (!xm_repl_muted) printf("%lld\n", (long long)v); }
 
 
 /* Register a delegate interface: an interface type_id whose method table

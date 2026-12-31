@@ -196,7 +196,7 @@ void main() {
 ## 其他特性
 
 - lambda、函数引用与成员函数引用、运算符重载
-- 语法糖：`:=`、解构、多返回值、可选链 `?.`、空值合并 `??`、`out`、块级 `break`、范围表达式、模板字符串、展开 `...`
+- 语法糖：解构、多返回值、可选链 `?.`、空值合并 `??`、`out`、块级 `break`、范围表达式、模板字符串、展开 `...`（不支持 Go 风格 `:=`）
 - 工具链：`xmcpp run`、`xmcpp build`、`xmcpp repl`；工程配置 `xmcpp.toml`
 - 默认库：源码位于 `langlib/`，全部用 xmcpp 实现；通过 `std.io` / `std.console` 等导入，提供控制台打印、读行与标准错误输出
 - 系统对接对照 Go：`std` → `internal/syscall` → 平台运行时；当前先实现 macOS，Linux / Windows 保留接口

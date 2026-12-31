@@ -534,7 +534,7 @@ func TestParseTypeParameterBoundsInline(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 变量声明（auto、:=、const、解构）
+// 变量声明（auto、const、解构）
 // ---------------------------------------------------------------------------
 
 func TestParseVarDecls(t *testing.T) {
@@ -542,11 +542,11 @@ func TestParseVarDecls(t *testing.T) {
 auto a = 1;
 auto b: i64 = 2;
 auto c: i32;
-c := 42;
-const i32 d = 10;
-i32 e = 1 + 2;
-vector<i32> f = {1, 2, 3};
-Point g{1, 2};
+auto d = 42;
+const i32 e = 10;
+i32 f = 1 + 2;
+vector<i32> g = {1, 2, 3};
+Point h{1, 2};
 `)
 	if len(stmts) != 8 {
 		t.Fatalf("stmts = %d, want 8", len(stmts))
@@ -564,7 +564,7 @@ Point g{1, 2};
 		t.Fatalf("c = %+v", c)
 	}
 	short := stmts[3].(*ast.DeclStmt).Decl.(*ast.VarDecl)
-	if !short.Short || !short.Auto || short.Name != "c" || short.Init == nil {
+	if !short.Auto || short.Name != "d" || short.Init == nil || short.Short {
 		t.Fatalf("short = %+v", short)
 	}
 	d := stmts[4].(*ast.DeclStmt).Decl.(*ast.VarDecl)
@@ -588,6 +588,43 @@ Point g{1, 2};
 	}
 	if _, ok := pt.Init.(*ast.InitListExpr); !ok {
 		t.Fatalf("pt init = %T", pt.Init)
+	}
+}
+
+func TestParseColonEqualsDisallowed(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "statement",
+			src:  `void main() { x := 1; }`,
+			want: "':=' is not supported; use 'auto x = ...'",
+		},
+		{
+			name: "for_init",
+			src:  `void main() { for (i := 0; i < 3; i++) {} }`,
+			want: "':=' is not supported; use 'auto i = ...'",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			list := &diag.List{}
+			f := Parse("colon_eq.xmcpp", tc.src, list)
+			if f == nil {
+				t.Fatalf("parse returned nil")
+			}
+			found := false
+			for _, d := range list.Items {
+				if d.Severity == diag.Error && strings.Contains(d.Message, tc.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing diagnostic %q; got:\n%s", tc.want, list.String())
+			}
+		})
 	}
 }
 
@@ -690,7 +727,7 @@ do {
 for (int i = 0; i < 10; i++) {
     continue;
 }
-for (i := 0; i < n; i += 2) {
+for (auto i = 0; i < n; i += 2) {
     break;
 }
 for (auto x : xs) {
@@ -728,14 +765,15 @@ for (auto [k, v] : m) {
 	}
 	fs2 := stmts[3].(*ast.ForStmt)
 	if fs2.Init == nil {
-		t.Fatalf("for(i:=0): no init")
+		t.Fatalf("for(auto i=0): no init")
 	}
-	if _, ok := fs2.Init.(*ast.DeclStmt).Decl.(*ast.VarDecl); !ok {
-		t.Fatalf("for(i:=0) init = %T", fs2.Init)
+	fs2Decl, ok := fs2.Init.(*ast.DeclStmt).Decl.(*ast.VarDecl)
+	if !ok || !fs2Decl.Auto || fs2Decl.Name != "i" {
+		t.Fatalf("for(auto i=0) init = %T", fs2.Init)
 	}
 	brk := fs2.Body.(*ast.BlockStmt).Stmts[0]
 	if _, ok := brk.(*ast.BreakStmt); !ok {
-		t.Fatalf("for(i:=0) body = %T", brk)
+		t.Fatalf("for(auto i=0) body = %T", brk)
 	}
 
 	rf, ok := stmts[4].(*ast.RangeForStmt)
@@ -1628,5 +1666,74 @@ func TestParseErrorsRecoverWithoutHang(t *testing.T) {
 		if !list.HasErrors() {
 			t.Fatalf("expected diagnostics for %q", src)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 类外成员函数定义（同文件）
+// ---------------------------------------------------------------------------
+
+func TestParseOutOfClassMemberFunctions(t *testing.T) {
+	f := parseSrc(t, `class Counter {
+public:
+    Counter(i32 v);
+    ~Counter();
+    i32 get() const;
+    void add(i32 n);
+    i32 operator+(Counter other) const;
+private:
+    i32 value;
+};
+
+Counter::Counter(i32 v) : value(v) {}
+
+Counter::~Counter() {
+    println("bye");
+}
+
+i32 Counter::get() const {
+    return value;
+}
+
+void Counter::add(i32 n) {
+    value += n;
+}
+
+i32 Counter::operator+(Counter other) const {
+    return value + other.value;
+}
+`)
+	if len(f.Decls) != 6 {
+		t.Fatalf("decls = %d, want 6: %T", len(f.Decls), f.Decls)
+	}
+	cls := f.Decls[0].(*ast.ClassDecl)
+	if cls.Name != "Counter" || len(cls.Constructors) != 1 || cls.Destructor == nil {
+		t.Fatalf("class = %+v", cls)
+	}
+	if cls.Constructors[0].Body != nil || cls.Destructor.Body != nil {
+		t.Fatalf("in-class declarations should have no body")
+	}
+	ctor := f.Decls[1].(*ast.FuncDecl)
+	if !ctor.IsCtor || ctor.Receiver != "Counter" || ctor.Name != "Counter" || ctor.Body == nil {
+		t.Fatalf("ctor = %+v", ctor)
+	}
+	if len(ctor.InitList) != 1 || ctor.InitList[0].Name != "value" {
+		t.Fatalf("ctor init list = %+v", ctor.InitList)
+	}
+	dtor := f.Decls[2].(*ast.FuncDecl)
+	if !dtor.IsDtor || dtor.Receiver != "Counter" || dtor.DestructorNm != "~Counter" || dtor.Body == nil {
+		t.Fatalf("dtor = %+v", dtor)
+	}
+	get := f.Decls[3].(*ast.FuncDecl)
+	if get.Receiver != "Counter" || get.Name != "get" || !get.ConstMethod || get.ReturnType == nil || get.ReturnType.Name != "i32" || get.Body == nil {
+		t.Fatalf("get = %+v", get)
+	}
+	add := f.Decls[4].(*ast.FuncDecl)
+	if add.Receiver != "Counter" || add.Name != "add" || add.ReturnType == nil || add.ReturnType.Name != "void" || add.Body == nil {
+		t.Fatalf("add = %+v", add)
+	}
+	op := f.Decls[5].(*ast.FuncDecl)
+	if op.Receiver != "Counter" || op.Operator != "+" || op.Name != "operator+" || op.ReturnType == nil || op.ReturnType.Name != "i32" || op.Body == nil {
+		t.Fatalf("operator = %+v", op)
 	}
 }

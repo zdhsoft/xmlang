@@ -1753,6 +1753,13 @@ func (g *gen) ensureDestSlot(vi *checker.VarInfo) *slot {
 		c.locals[vi] = sl
 		return sl
 	}
+	if vi.Global || vi.Static {
+		sym := xm.StringCat("@", g.globalSym(vi))
+		sl := &slot{name: vi.Name, ptr: sym, t: vi.Type}
+		c.locals[vi] = sl
+		c.names[vi.Name] = sl
+		return sl
+	}
 	lt := g.llType(vi.Type)
 	if lt == "void" {
 		lt = "ptr"
