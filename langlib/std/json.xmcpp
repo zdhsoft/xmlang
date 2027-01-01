@@ -1,0 +1,313 @@
+// std.json：基于反射与字段 tag 的 JSON 序列化/反序列化。
+
+export string to_json(unknown v) {
+    return encode_unknown(v);
+}
+
+export T from_json<T>(string text) {
+    T out;
+    auto boxed = unknown(out);
+    if (boxed.is<string>() || boxed.is<bool>() || boxed.is<i32>() || boxed.is<i64>() || boxed.is<f64>()) {
+        return parse_primitive<T>(text);
+    }
+    auto info = reflect(out);
+    if (info.is_struct() || info.is_class()) {
+        decode_object(info, text);
+        return out;
+    }
+    return parse_primitive<T>(text);
+}
+
+T parse_primitive<T>(string text) {
+    T out;
+    auto boxed = unknown(out);
+    string s = trim_json(text);
+    if (boxed.is<string>()) {
+        return T_from_string<T>(unquote(s));
+    }
+    if (boxed.is<bool>()) {
+        return T_from_bool<T>(s == "true");
+    }
+    if (boxed.is<i32>()) {
+        return T_from_i32<T>(parse_i32(s));
+    }
+    if (boxed.is<i64>()) {
+        return T_from_i64<T>(parse_i64(s));
+    }
+    if (boxed.is<f64>()) {
+        return T_from_f64<T>(parse_f64(s));
+    }
+    return out;
+}
+
+T T_from_string<T>(string s) {
+    unknown u = s;
+    optional<T> v = u.as<T>();
+    return v.value();
+}
+T T_from_bool<T>(bool b) {
+    unknown u = b;
+    optional<T> v = u.as<T>();
+    return v.value();
+}
+T T_from_i32<T>(i32 n) {
+    unknown u = n;
+    optional<T> v = u.as<T>();
+    return v.value();
+}
+T T_from_i64<T>(i64 n) {
+    unknown u = n;
+    optional<T> v = u.as<T>();
+    return v.value();
+}
+T T_from_f64<T>(f64 n) {
+    unknown u = n;
+    optional<T> v = u.as<T>();
+    return v.value();
+}
+
+string encode_unknown(unknown v) {
+    if (v.is<string>()) {
+        optional<string> s = v.as<string>();
+        return quote(s.value());
+    }
+    if (v.is<bool>()) {
+        optional<bool> b = v.as<bool>();
+        if (b.value()) { return "true"; }
+        return "false";
+    }
+    if (v.is<i32>()) {
+        optional<i32> n = v.as<i32>();
+        return `${n.value()}`;
+    }
+    if (v.is<i64>()) {
+        optional<i64> n = v.as<i64>();
+        return `${n.value()}`;
+    }
+    if (v.is<f64>()) {
+        optional<f64> n = v.as<f64>();
+        return `${n.value()}`;
+    }
+    auto info = reflect(v);
+    if (info.is_struct() || info.is_class()) {
+        return encode_object(info);
+    }
+    return quote(v.to_string());
+}
+
+string encode_object(unknown info) {
+    string out = "{";
+    bool first = true;
+    for (auto field : info.fields()) {
+        string key = field.tag("json");
+        if (key == "-") { continue; }
+        bool omitempty = key_has_omitempty(raw_json_tag(field));
+        if (key.length() == 0) { key = field.name(); }
+        unknown val = field.get();
+        if (omitempty && is_empty_json(val)) { continue; }
+        if (!first) { out = out + ","; }
+        first = false;
+        out = out + quote(json_key_name(key)) + ":" + encode_unknown(val);
+    }
+    out = out + "}";
+    return out;
+}
+
+string raw_json_tag(unknown field) {
+    return field.tag("json");
+}
+
+string json_key_name(string tag) {
+    i32 comma = tag.index_of(",");
+    if (comma < 0) { return tag; }
+    return tag.substring(0, comma);
+}
+
+bool key_has_omitempty(string tag) {
+    return tag.contains("omitempty");
+}
+
+bool is_empty_json(unknown v) {
+    if (v.is<string>()) {
+        optional<string> s = v.as<string>();
+        return s.value().length() == 0;
+    }
+    if (v.is<i32>()) {
+        optional<i32> n = v.as<i32>();
+        return n.value() == 0;
+    }
+    if (v.is<bool>()) {
+        optional<bool> b = v.as<bool>();
+        return !b.value();
+    }
+    return false;
+}
+
+void decode_object(unknown info, string text) {
+    for (auto field : info.fields()) {
+        string key = field.tag("json");
+        if (key == "-") { continue; }
+        if (key.length() == 0) { key = field.name(); }
+        key = json_key_name(key);
+        string raw = json_get_raw(text, key);
+        if (raw.length() == 0) { continue; }
+        unknown cur = field.get();
+        if (cur.is<string>()) {
+            field.set(unquote(trim_json(raw)));
+        } else if (cur.is<bool>()) {
+            field.set(trim_json(raw) == "true");
+        } else if (cur.is<i32>()) {
+            field.set(parse_i32(trim_json(raw)));
+        } else if (cur.is<i64>()) {
+            field.set(parse_i64(trim_json(raw)));
+        } else if (cur.is<f64>()) {
+            field.set(parse_f64(trim_json(raw)));
+        } else {
+            auto nested = reflect(cur);
+            if (nested.is_struct() || nested.is_class()) {
+                decode_object(nested, raw);
+                field.set(cur);
+            }
+        }
+    }
+}
+
+export string json_get_string(string json, string key) {
+    return unquote(trim_json(json_get_raw(json, key)));
+}
+
+string json_get_raw(string json, string key) {
+    string pat = quote(key) + ":";
+    i32 at = json.index_of(pat);
+    if (at < 0) { return ""; }
+    i32 i = at + pat.length();
+    while (i < json.length() && json.char_at(i) == ' ') { i += 1; }
+    if (i >= json.length()) { return ""; }
+    if (json.char_at(i) == '"') {
+        i32 start = i;
+        i += 1;
+        while (i < json.length()) {
+            if (json.char_at(i) == '"' && json.char_at(i - 1) != '\\') { break; }
+            i += 1;
+        }
+        if (i < json.length()) { i += 1; }
+        return json.substring(start, i - start);
+    }
+    if (json.char_at(i) == '{') {
+        i32 start = i;
+        i32 depth = 0;
+        while (i < json.length()) {
+            char c = json.char_at(i);
+            if (c == '{') { depth += 1; }
+            if (c == '}') {
+                depth -= 1;
+                if (depth == 0) {
+                    i += 1;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        return json.substring(start, i - start);
+    }
+    i32 start = i;
+    while (i < json.length()) {
+        char c = json.char_at(i);
+        if (c == ',' || c == '}' || c == ' ') { break; }
+        i += 1;
+    }
+    return json.substring(start, i - start);
+}
+
+string trim_json(string s) {
+    i32 a = 0;
+    i32 b = s.length();
+    while (a < b && (s.char_at(a) == ' ' || s.char_at(a) == '\n' || s.char_at(a) == '\t' || s.char_at(a) == '\r')) {
+        a += 1;
+    }
+    while (b > a && (s.char_at(b - 1) == ' ' || s.char_at(b - 1) == '\n' || s.char_at(b - 1) == '\t' || s.char_at(b - 1) == '\r')) {
+        b -= 1;
+    }
+    return s.substring(a, b - a);
+}
+
+string unquote(string s) {
+    string t = trim_json(s);
+    if (t.length() >= 2 && t.char_at(0) == '"' && t.char_at(t.length() - 1) == '"') {
+        return t.substring(1, t.length() - 2);
+    }
+    return t;
+}
+
+string quote(string s) {
+    string out = "\"";
+    i32 i = 0;
+    while (i < s.length()) {
+        char c = s.char_at(i);
+        if (c == '"') { out = out + "\\\""; }
+        else if (c == '\\') { out = out + "\\\\"; }
+        else if (c == '\n') { out = out + "\\n"; }
+        else { out = out + `${c}`; }
+        i += 1;
+    }
+    out = out + "\"";
+    return out;
+}
+
+i32 parse_i32(string json) {
+    i32 n = 0;
+    i32 i = 0;
+    string s = trim_json(json);
+    bool neg = false;
+    if (s.length() > 0 && s.char_at(0) == '-') {
+        neg = true;
+        i = 1;
+    }
+    while (i < s.length()) {
+        char c = s.char_at(i);
+        if (c < '0' || c > '9') { break; }
+        n = n * 10 + (i32(c) - i32('0'));
+        i += 1;
+    }
+    if (neg) { return -n; }
+    return n;
+}
+
+i64 parse_i64(string json) {
+    return i64(parse_i32(json));
+}
+
+f64 parse_f64(string json) {
+    string s = trim_json(json);
+    i32 i = 0;
+    bool neg = false;
+    if (s.length() > 0 && s.char_at(0) == '-') {
+        neg = true;
+        i = 1;
+    }
+    f64 n = 0.0;
+    while (i < s.length()) {
+        char c = s.char_at(i);
+        if (c == '.') { break; }
+        if (c < '0' || c > '9') { break; }
+        n = n * 10.0 + f64(i32(c) - i32('0'));
+        i += 1;
+    }
+    if (i < s.length() && s.char_at(i) == '.') {
+        i += 1;
+        f64 place = 0.1;
+        while (i < s.length()) {
+            char c = s.char_at(i);
+            if (c < '0' || c > '9') { break; }
+            n = n + f64(i32(c) - i32('0')) * place;
+            place = place * 0.1;
+            i += 1;
+        }
+    }
+    if (neg) { return -n; }
+    return n;
+}
+
+export i32 from_json_i32(string json) {
+    return parse_i32(json);
+}

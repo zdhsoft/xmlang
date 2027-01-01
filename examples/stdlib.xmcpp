@@ -1,0 +1,42 @@
+// 标准库示例：math / string / collections / json / fs
+import std.math;
+import std.string;
+import std.collections;
+import std.json;
+import std.fs;
+import std.error;
+
+struct User {
+    string name `json:"name"`;
+    i32 age `json:"age"`;
+};
+
+void main() {
+    println(abs(-3));
+    println(min(2, 9));
+    println(sqrt(9.0));
+    println(repeat("ab", 2));
+    println(join(vector<string>{"a", "b"}, "-"));
+
+    auto nums = vector<i32>{3, 1, 2};
+    sort(nums);
+    println(nums[0]);
+    reverse(nums);
+    println(nums[0]);
+
+    auto user = User{"alice", 18};
+    auto js = to_json(user);
+    println(js);
+    auto parsed = from_json<User>(js);
+    println(parsed.name);
+    println(parsed.age);
+
+    writeFile("/tmp/xm_stdlib_example.txt", "hello");
+    println(readFile("/tmp/xm_stdlib_example.txt"));
+
+    try {
+        readFile("/tmp/xm_stdlib_missing.txt");
+    } catch (FileError e) {
+        println(e.filename());
+    }
+}

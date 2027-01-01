@@ -1,0 +1,86 @@
+// std.fs：文件操作。失败抛出 FileError。
+
+import "./error";
+
+export i32 runtime_open(string path, string mode);
+export i32 runtime_close(i32 fd);
+export string runtime_read_all(i32 fd);
+export i32 runtime_write_all(i32 fd, string data);
+export string runtime_read_text(i32 fd, i32 max_bytes);
+export bool runtime_exists(string path);
+
+export class File {
+public:
+    File(i32 fd, string path, string mode) : fd(fd), path(path), mode(mode), closed(false) {}
+
+    string read_all() {
+        ensure_open();
+        return runtime_read_all(fd);
+    }
+
+    string read_line() {
+        ensure_open();
+        string line = "";
+        while (true) {
+            string chunk = runtime_read_text(fd, 1);
+            if (chunk.length() == 0) { break; }
+            if (chunk == "\n") { break; }
+            if (chunk != "\r") { line = line + chunk; }
+        }
+        return line;
+    }
+
+    void write(string s) {
+        ensure_open();
+        i32 n = runtime_write_all(fd, s);
+        if (n < 0) {
+            throw FileError(-n, path, "write failed");
+        }
+    }
+
+    void close() {
+        if (!closed && fd >= 0) {
+            runtime_close(fd);
+            closed = true;
+        }
+    }
+
+    string filename() { return path; }
+
+private:
+    i32 fd;
+    string path;
+    string mode;
+    bool closed;
+
+    void ensure_open() {
+        if (closed || fd < 0) {
+            throw FileError(9, path, "file is closed");
+        }
+    }
+};
+
+export File open(string path, string mode = "r") {
+    i32 fd = runtime_open(path, mode);
+    if (fd < 0) {
+        throw FileError(-fd, path, "open failed");
+    }
+    return File(fd, path, mode);
+}
+
+export string readFile(string path) {
+    File f = open(path, "r");
+    string data = f.read_all();
+    f.close();
+    return data;
+}
+
+export void writeFile(string path, string data) {
+    File f = open(path, "w");
+    f.write(data);
+    f.close();
+}
+
+export bool exists(string path) {
+    return runtime_exists(path);
+}

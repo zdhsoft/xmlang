@@ -916,6 +916,11 @@ func (c *Checker) resolveTypeRefIn(mi *ModuleInfo, ref *ast.TypeRef) *types.Type
 		}
 	}
 	return types.FromTypeRef(ref, func(name string, args []*types.Type) *types.Type {
+		if len(args) == 0 && c.typeParams != nil {
+			if t, ok := c.typeParams[name]; ok {
+				return t
+			}
+		}
 		return c.namedType(mi, name, args, ref)
 	}, c.Diag, mi.Path)
 }
@@ -1887,7 +1892,11 @@ func (c *Checker) checkMain() {
 		if len(fn.Params) != 0 {
 			continue
 		}
-		if fn.Result == nil || fn.Result.Kind == types.KindVoid || (fn.Result.Kind == types.KindInt && types.Equal(fn.Result, types.I32)) {
+		res := fn.Result
+		if res != nil && res.Kind == types.KindPromise {
+			res = res.Elem
+		}
+		if res == nil || res.Kind == types.KindVoid || (res.Kind == types.KindInt && types.Equal(res, types.I32)) {
 			valid = append(valid, fn)
 		}
 	}

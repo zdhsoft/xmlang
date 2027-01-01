@@ -25,3 +25,18 @@ private:
     i32 c;
     string msg;
 };
+
+export class FileError impl: error {
+public:
+    FileError(i32 c, string path, string message) : c(c), path(path), msg(message) {}
+
+    i32 code() override { return c; }
+    string message() override { return msg; }
+    string filename() { return path; }
+    string to_string() { return msg; }
+
+private:
+    i32 c;
+    string path;
+    string msg;
+};

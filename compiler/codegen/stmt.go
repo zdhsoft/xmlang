@@ -26,6 +26,7 @@ type fnCtx struct {
 	ctrl       []ctrlScope
 	terminated bool
 	dropped    map[string]bool
+	fnEnded    bool
 	// deferStack tracks active lexical blocks for LIFO cleanup on normal exit,
 	// return, break, and out. Each entry records the ctrl depth at push time so
 	// break/out/continue can drain the scopes they leave behind.
@@ -166,6 +167,10 @@ func (c *fnCtx) build() string {
 }
 
 func (g *gen) defaultRet() string {
+	if c := g.curFn; c != nil && c.retT != nil && c.retT.Kind == types.KindPromise {
+		p := g.wrapPromise("", c.retT.Elem)
+		return xm.StringCat("  ret ptr ", p)
+	}
 	if c := g.curFn; c != nil && c.retLL != "void" {
 		return xm.StringCat("  ret ", c.retLL, " ", zeroLL(c.retLL))
 	}
@@ -227,7 +232,9 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	params, ptypes := g.paramSignature(fn)
 	saved := g.curFn
 	savedSubst := g.curSubst
+	savedFunc := g.curFunc
 	g.curSubst = g.substFor(fn)
+	g.curFunc = fn
 	c := g.newFn(name, params, ptypes, fn.Result)
 	g.curFn = c
 	argIdx := 0
@@ -270,12 +277,21 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	if fn.Decl != nil && fn.Decl.Body != nil {
 		g.emitNonTargetBlock(fn.Decl.Body)
 	}
-	if !c.terminated {
+	if !c.fnEnded {
 		c.emit(g.defaultRet())
+		c.terminated = true
+		c.fnEnded = true
+	} else if !c.terminated {
+		if c.retLL == "void" {
+			c.emit("  ret void")
+		} else {
+			c.emit(xm.StringCat("  ret ", c.retLL, " ", zeroLL(c.retLL)))
+		}
 		c.terminated = true
 	}
 	g.curFn = saved
 	g.curSubst = savedSubst
+	g.curFunc = savedFunc
 	g.bodies = append(g.bodies, c.build())
 }
 
@@ -560,6 +576,7 @@ func (g *gen) emitCtorInitForBase(decl *ast.FuncDecl, ci checker.CtorInit, baseT
 // ---------------------------------------------------------------------------
 
 func (g *gen) slotBytes(td *checker.TypeDef) int64 {
+	td = g.instantiatedTD(td, nil)
 	if td == nil {
 		return 16
 	}
@@ -606,6 +623,7 @@ func fieldLayout(t *types.Type) (align, size int64) {
 }
 
 func (g *gen) fieldOffset(td *checker.TypeDef, f *checker.FieldInfo) int64 {
+	td = g.instantiatedTD(td, nil)
 	if td == nil || f == nil {
 		return 16
 	}
@@ -893,6 +911,7 @@ func (g *gen) stmt(s ast.Stmt) {
 	case *ast.DestructureStmt:
 		g.destructureStmt(st)
 	case *ast.YieldStmt:
+		c.emit("  call void @xm_fiber_yield()")
 	}
 }
 
@@ -1016,7 +1035,7 @@ func (g *gen) declLocalVarOpt(d *ast.VarDecl, deferOpt bool) {
 			c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
 		}
 		c.emit(xm.StringCat("  store ", lt, " ", val, ", ptr ", ptr))
-	} else if def, ok := g.defaultContainer(t); ok {
+	} else if def, ok := g.defaultValue(t); ok {
 		c.emit(xm.StringCat("  store ", lt, " ", def, ", ptr ", ptr))
 	} else {
 		c.emit(xm.StringCat("  store ", lt, " ", zeroLL(lt), ", ptr ", ptr))
@@ -1059,6 +1078,59 @@ func (g *gen) defaultContainer(t *types.Type) (string, bool) {
 		return a, true
 	}
 	return "", false
+}
+
+// defaultValue constructs the language zero value for types that are not
+// represented as a simple LLVM zero: empty containers, empty strings, and
+// default-initialized structs (heap objects with zero/empty fields).
+func (g *gen) defaultValue(t *types.Type) (string, bool) {
+	if v, ok := g.defaultContainer(t); ok {
+		return v, true
+	}
+	if t == nil {
+		return "", false
+	}
+	if t.Kind == types.KindString {
+		return g.stringGlobal(""), true
+	}
+	if t.Kind == types.KindStruct {
+		return g.allocDefaultStruct(t), true
+	}
+	return "", false
+}
+
+func (g *gen) allocDefaultStruct(t *types.Type) string {
+	c := g.curFn
+	td := g.typeDefOfType(t)
+	if td == nil {
+		return "null"
+	}
+	obj := c.temp()
+	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSymT(td, t), ")"))
+	g.emitFieldDefaults(td, obj)
+	for _, f := range td.AllFields {
+		if f == nil || f.Static {
+			continue
+		}
+		if f.Decl != nil && f.Decl.Init != nil {
+			continue
+		}
+		ft := g.subst(f.Type)
+		off := g.fieldOffset(td, f)
+		fp := c.temp()
+		c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
+		if def, ok := g.defaultValue(ft); ok {
+			if isRefType(ft) {
+				c.emit(xm.StringCat("  call void @xm_retain(ptr ", def, ")"))
+			}
+			c.emit(xm.StringCat("  store ", g.llFieldType(ft), " ", def, ", ptr ", fp))
+			continue
+		}
+		lt := g.llFieldType(ft)
+		c.emit(xm.StringCat("  store ", lt, " ", zeroLL(lt), ", ptr ", fp))
+	}
+	g.emitInitBlocks(td, obj)
+	return obj
 }
 
 func (g *gen) lookupSlot(name string) *slot {
@@ -1442,7 +1514,7 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 				c.emit(xm.StringCat("  ", kp, " = call ptr @xm_map_key_at(ptr ", iter, ", i64 ", idx, ")"))
 				vp := c.temp()
 				c.emit(xm.StringCat("  ", vp, " = call ptr @xm_map_val_at(ptr ", iter, ", i64 ", idx, ")"))
-				td := typeDefOfType(declSlot.t)
+				td := g.typeDefOfType(declSlot.t)
 				if td != nil && len(td.AllFields) >= 2 {
 					obj := c.temp()
 					c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr null)"))
@@ -1886,12 +1958,19 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 		g.emitAllDefers()
 		c.emit(xm.StringCat("  ret ptr ", vec))
 		c.terminated = true
+		c.fnEnded = true
 		return
 	}
 	if s.Value == nil {
 		g.emitAllDefers()
-		c.emit("  ret void")
+		if c.retT != nil && c.retT.Kind == types.KindPromise {
+			p := g.wrapPromise("", c.retT.Elem)
+			c.emit(xm.StringCat("  ret ptr ", p))
+		} else {
+			c.emit("  ret void")
+		}
 		c.terminated = true
+		c.fnEnded = true
 		return
 	}
 	// Return expressions evaluate before defers run.
@@ -1900,7 +1979,7 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 		val = g.convert(val, vt, c.retT, s.Value)
 	}
 	// Preserve return value across defer execution by storing into an alloca.
-	if c.retLL == "void" {
+	if c.retLL == "void" && (c.retT == nil || c.retT.Kind != types.KindPromise) {
 		g.dropTmp(val, vt)
 		g.emitAllDefers()
 		c.emit("  ret void")
@@ -1914,6 +1993,7 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 		c.emit(xm.StringCat("  ret ", c.retLL, " ", rv))
 	}
 	c.terminated = true
+	c.fnEnded = true
 }
 
 func (g *gen) tryStmt(s *ast.TryStmt) {
@@ -2066,7 +2146,7 @@ func (g *gen) destructureStmt(s *ast.DestructureStmt) {
 				}
 				sl := g.ensureDestSlot(vi)
 				g.storeFromRuntime(slotPtr, sl, vi.Type)
-			} else if td := typeDefOfType(vt); td != nil {
+			} else if td := g.typeDefOfType(vt); td != nil {
 				off := g.fieldOffsetByName(td, fieldName)
 				fp := c.temp()
 				c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", val, ", i64 ", xm.I(off)))
@@ -2105,7 +2185,7 @@ func (g *gen) destructureStmt(s *ast.DestructureStmt) {
 				c.emit(xm.StringCat("  ", p, " = call ptr @xm_vec_get(ptr ", val, ", i64 ", xm.I(i), ")"))
 			}
 			g.storeFromRuntime(p, sl, vi.Type)
-		} else if td := typeDefOfType(vt); td != nil && i < len(td.AllFields) {
+		} else if td := g.typeDefOfType(vt); td != nil && i < len(td.AllFields) {
 			off := g.fieldOffset(td, td.AllFields[i])
 			fp := c.temp()
 			c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", val, ", i64 ", xm.I(off)))
@@ -2157,6 +2237,10 @@ func typeDefOfType(t *types.Type) *checker.TypeDef {
 		return td
 	}
 	return nil
+}
+
+func (g *gen) typeDefOfType(t *types.Type) *checker.TypeDef {
+	return g.typeDefOfInst(t)
 }
 
 var _ = strings.TrimSpace

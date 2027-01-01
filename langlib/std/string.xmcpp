@@ -1,0 +1,35 @@
+// std.string：未内建的字符串工具。
+
+export bool is_blank(string s) {
+    return s.trim().length() == 0;
+}
+
+export string repeat(string s, i32 n) {
+    string out = "";
+    i32 i = 0;
+    while (i < n) {
+        out = out + s;
+        i += 1;
+    }
+    return out;
+}
+
+export string join(vector<string> parts, string sep) {
+    string out = "";
+    i32 i = 0;
+    while (i < parts.size()) {
+        if (i > 0) { out = out + sep; }
+        out = out + parts[i];
+        i += 1;
+    }
+    return out;
+}
+
+export bool contains(string s, string sub) { return s.contains(sub); }
+export bool starts_with(string s, string prefix) { return s.starts_with(prefix); }
+export bool ends_with(string s, string suffix) { return s.ends_with(suffix); }
+export string trim(string s) { return s.trim(); }
+export string to_lower(string s) { return s.to_lower(); }
+export string to_upper(string s) { return s.to_upper(); }
+export string replace(string s, string old, string new_s) { return s.replace(old, new_s); }
+export vector<string> split(string s, string sep) { return s.split(sep); }

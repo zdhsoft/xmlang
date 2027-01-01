@@ -245,8 +245,12 @@ func (g *gen) emitIdent(x *ast.Ident) (string, *types.Type) {
 		switch sym.SpecialKind {
 		case "__LINE__":
 			return xm.I(sym.SpecialInt), types.I32
-		case "__FUNC__", "__CLASS__", "__FILE__":
+		case "__FILE__":
 			return g.stringGlobal(sym.SpecialText), types.String
+		case "__FUNC__":
+			return g.stringGlobal(g.funcDisplayName()), types.String
+		case "__CLASS__":
+			return g.stringGlobal(g.classDisplayName()), types.String
 		}
 	}
 	return "null", g.typeOf(x)
@@ -414,7 +418,7 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 				}
 				td := sym.Field.Owner
 				if td == nil {
-					td = typeDefOfType(ot)
+					td = g.typeDefOfType(ot)
 				}
 				off := g.fieldOffset(td, sym.Field)
 				fp := c.temp()
@@ -638,7 +642,7 @@ func (g *gen) emitBinary(x *ast.BinaryExpr) (string, *types.Type) {
 		lt := g.typeOf(x.L)
 		lv, lvt := g.expr(x.L)
 		rv, rvt := g.expr(x.R)
-		if lt != nil && fi.Receiver != nil && typeDefOfType(lvt) != fi.Receiver && types.Equal(rvt, fi.Receiver.Sem) {
+		if lt != nil && fi.Receiver != nil && g.typeDefOfType(lvt) != fi.Receiver && types.Equal(rvt, fi.Receiver.Sem) {
 			lv, rv = rv, lv
 			lvt, rvt = rvt, lvt
 		}
@@ -1490,11 +1494,39 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 		c.emit(xm.StringCat("  ", t, " = icmp ne ", lt, " ", val, ", ", zeroLL(lt)))
 		return t
 	}
+	// T -> Promise<T>: wrap a resolved promise for async returns.
+	if dst.Kind == types.KindPromise && src.Kind != types.KindPromise {
+		elem := dst.Elem
+		if elem == nil {
+			elem = src
+		}
+		inner := val
+		if elem.Kind != types.KindVoid && src.Kind != types.KindUnknown && !types.Equal(src, elem) {
+			inner = g.convert(val, src, elem, node)
+		}
+		return g.wrapPromise(inner, elem)
+	}
 	// pointer/reference conversions (upcast, interface).
 	if isRefType(src) && isRefType(dst) {
 		return val
 	}
 	return val
+}
+
+func (g *gen) wrapPromise(val string, elem *types.Type) string {
+	c := g.curFn
+	var box string
+	if elem == nil || elem.Kind == types.KindVoid {
+		box = "null"
+	} else {
+		box = g.boxValue(val, elem)
+	}
+	r := c.temp()
+	c.emit(xm.StringCat("  ", r, " = call ptr @xm_promise_resolve(ptr ", box, ")"))
+	if box != "null" && box != val {
+		g.dropRef(box)
+	}
+	return r
 }
 
 func (g *gen) intBitsOf(lt string) int {
@@ -2273,7 +2305,7 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 					c.terminated = false
 					td := sym.Field.Owner
 					if td == nil {
-						td = typeDefOfType(ot)
+						td = g.typeDefOfType(ot)
 					}
 					off := g.fieldOffset(td, sym.Field)
 					fp := c.temp()
@@ -2300,7 +2332,7 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 				}
 				td := sym.Field.Owner
 				if td == nil {
-					td = typeDefOfType(ot)
+					td = g.typeDefOfType(ot)
 				}
 				off := g.fieldOffset(td, sym.Field)
 				fp := c.temp()
@@ -2374,7 +2406,7 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 			obj = inner
 			ot = eT
 		}
-		if td := typeDefOfType(ot); td != nil {
+		if td := g.typeDefOfType(ot); td != nil {
 			off := g.fieldOffsetByName(td, x.Name)
 			fp := c.temp()
 			c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
@@ -2560,7 +2592,7 @@ func (g *gen) emitInitList(x *ast.InitListExpr, hint *types.Type) (string, *type
 		v = g.convert(v, vt, target.Elem, x.Elems[0].Value)
 		return g.wrapOptional(v, target.Elem, target), target
 	case types.KindStruct, types.KindClass:
-		if td := typeDefOfType(target); td != nil {
+		if td := g.typeDefOfType(target); td != nil {
 			return g.emitStructLiteralHint(x, td)
 		}
 	}
@@ -3045,7 +3077,80 @@ func (g *gen) emitLambdaValue(x *ast.LambdaExpr) (string, *types.Type) {
 }
 
 func (g *gen) emitReflect(x *ast.ReflectExpr) (string, *types.Type) {
-	return "null", types.Unknown
+	c := g.curFn
+	if x.IsType && x.Type != nil {
+		t := g.info.Types[x]
+		if t == nil || t.Kind == types.KindUnknown {
+			if x.Type != nil {
+				t = types.Unknown
+			}
+		}
+		// Resolve the reflected type from the type node when the checker stored unknown.
+		resolved := g.typeOf(x)
+		_ = resolved
+		rt := g.info.ReflectTypes[x]
+		if rt == nil {
+			rt = g.resolveReflectType(x)
+		}
+		tid := runtimeTypeID(rt)
+		nm := "unknown"
+		if rt != nil {
+			nm = rt.String()
+			if td := g.typeDefOfType(rt); td != nil {
+				nm = td.Name
+			}
+		}
+		name := g.stringGlobal(nm)
+		obj := c.temp()
+		c.emit(xm.StringCat("  ", obj, " = call ptr @xm_reflect_type(i64 ", xm.I(tid), ", ptr ", name, ")"))
+		boxed := g.boxValue(obj, types.Unknown)
+		// boxValue(unknown) returns the value as-is; wrap the TypeInfo object.
+		if boxed == obj {
+			r := c.temp()
+			c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_ref(i64 18, ptr ", obj, ")"))
+			return r, types.Unknown
+		}
+		return boxed, types.Unknown
+	}
+	v, vt := g.expr(x.X)
+	box := g.boxValue(v, vt)
+	name := "null"
+	if id, ok := x.X.(*ast.Ident); ok {
+		if sym := g.info.Idents[id]; sym != nil && sym.Var != nil && sym.Var.Const {
+			name = g.stringGlobal(id.Name)
+		}
+	}
+	obj := c.temp()
+	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_reflect_value(ptr ", box, ", ptr ", name, ")"))
+	if box != v {
+		g.dropRef(box)
+	} else {
+		g.dropTmp(v, vt)
+	}
+	r := c.temp()
+	c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_ref(i64 18, ptr ", obj, ")"))
+	return r, types.Unknown
+}
+
+func (g *gen) resolveReflectType(x *ast.ReflectExpr) *types.Type {
+	if x == nil || x.Type == nil {
+		return types.Unknown
+	}
+	if t := g.info.Types[x]; t != nil && t.Kind != types.KindUnknown {
+		return t
+	}
+	// Fall back to a name-based builtin/user type.
+	if x.Type.Name != "" {
+		if bt := types.Builtin(x.Type.Name); bt != nil && len(x.Type.Args) == 0 {
+			return bt
+		}
+		for _, td := range g.info.Classes {
+			if td != nil && td.Name == x.Type.Name {
+				return td.Sem
+			}
+		}
+	}
+	return types.Unknown
 }
 
 // ---------------------------------------------------------------------------
@@ -3125,11 +3230,13 @@ func (g *gen) emitFreeCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 }
 
 func (g *gen) callChecked(x *ast.CallExpr, fn *checker.FuncInfo, resT *types.Type) (string, *types.Type) {
+	fn = g.resolveFunc(fn)
+	resT = g.subst(resT)
 	var vals []string
 	for i, a := range x.Args {
 		v, vt := g.expr(a.Value)
 		if i < len(fn.Params) {
-			pt := fn.Params[i].Type
+			pt := g.subst(fn.Params[i].Type)
 			if pt != nil && pt.Kind == types.KindOptional && a.Spread {
 				// spread into optional param unsupported
 			}
@@ -3139,6 +3246,25 @@ func (g *gen) callChecked(x *ast.CallExpr, fn *checker.FuncInfo, resT *types.Typ
 			}
 		}
 		vals = append(vals, v)
+	}
+	if fn.Decl != nil && !fn.Variadic {
+		for i := len(vals); i < len(fn.Params); i++ {
+			pt := fn.Params[i].Type
+			var v string
+			var vt *types.Type
+			if i < len(fn.Decl.Params) && fn.Decl.Params[i].Default != nil {
+				v, vt = g.expr(fn.Decl.Params[i].Default)
+			} else {
+				lt := g.llType(pt)
+				if lt == "void" {
+					lt = "ptr"
+				}
+				v = zeroLL(lt)
+				vt = pt
+			}
+			v = g.convert(v, vt, pt, x)
+			vals = append(vals, v)
+		}
 	}
 	res := g.callDirect(fn, vals, resT)
 	// Release arg temps (owned).
@@ -3604,10 +3730,11 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 		}
 		// Class with no explicit constructors.
 		if len(td.Ctors) == 0 {
+			td = g.instantiatedTD(td, resT)
 			if len(x.Args) > 0 {
 				// aggregate-like init
 				obj := c.temp()
-				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSymT(td, resT), ")"))
 				g.emitFieldDefaults(td, obj)
 				for i, a := range x.Args {
 					if i >= len(td.AllFields) {
@@ -3643,6 +3770,7 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checker.TypeDef, ci *checker.CallInfo, resT *types.Type) (string, *types.Type) {
 	// Allocate the object here, then invoke constructor body with `this`.
 	c := g.curFn
+	td = g.instantiatedTD(td, resT)
 	obj := c.temp()
 	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 	// If ctor body is nil (implicit), run field initializers inline.
@@ -3700,10 +3828,14 @@ func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checke
 
 func (g *gen) emitImplicitCtorCall(td *checker.TypeDef, x *ast.CallExpr, _ any, _ any, resT *types.Type) (string, *types.Type) {
 	c := g.curFn
+	td = g.instantiatedTD(td, resT)
 	obj := c.temp()
-	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSymT(td, resT), ")"))
 	g.emitFieldDefaults(td, obj)
 	g.emitInitBlocks(td, obj)
+	if resT != nil {
+		return obj, resT
+	}
 	return obj, td.Sem
 }
 
@@ -3850,8 +3982,46 @@ func (g *gen) emitBuiltinCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		}
 		v, rt := g.expr(recv)
 		return g.emitAsCheck(v, rt, ci.Target, x)
+	case "promise.resolve", "promise.reject":
+		return g.emitPromiseFactory(x, ci, name == "promise.reject", resT)
+	case "enum.type_name":
+		td := ci.TypeDef
+		nm := ""
+		if td != nil {
+			nm = td.Name
+		}
+		return g.stringGlobal(nm), types.String
 	}
 	return g.emitBuiltinFunc(x, name, resT)
+}
+
+func (g *gen) emitPromiseFactory(x *ast.CallExpr, ci *checker.CallInfo, reject bool, resT *types.Type) (string, *types.Type) {
+	c := g.curFn
+	elem := types.Unknown
+	if resT != nil && resT.Kind == types.KindPromise && resT.Elem != nil {
+		elem = resT.Elem
+	} else if ci != nil && ci.RecvType != nil && ci.RecvType.Elem != nil {
+		elem = ci.RecvType.Elem
+	}
+	box := "null"
+	if len(x.Args) > 0 {
+		v, vt := g.expr(x.Args[0].Value)
+		if elem.Kind != types.KindUnknown && elem.Kind != types.KindVoid {
+			v = g.convert(v, vt, elem, x.Args[0].Value)
+			vt = elem
+		}
+		box = g.boxValue(v, vt)
+	}
+	r := c.temp()
+	fn := "xm_promise_resolve"
+	if reject {
+		fn = "xm_promise_reject"
+	}
+	c.emit(xm.StringCat("  ", r, " = call ptr @", fn, "(ptr ", box, ")"))
+	if box != "null" {
+		g.dropRef(box)
+	}
+	return r, resT
 }
 
 func (g *gen) emitIsCheck(recv string, rt *types.Type, target *types.Type, x *ast.CallExpr) (string, *types.Type) {
@@ -3860,6 +4030,8 @@ func (g *gen) emitIsCheck(recv string, rt *types.Type, target *types.Type, x *as
 	if rt != nil && rt.Kind == types.KindUnknown {
 		tid := runtimeTypeID(target)
 		r := c.temp()
+		target = g.subst(target)
+		tid = runtimeTypeID(target)
 		c.emit(xm.StringCat("  ", r, " = call i64 @xm_box_is(ptr ", recv, ", i64 ", xm.I(tid), ")"))
 		b := c.temp()
 		c.emit(xm.StringCat("  ", b, " = icmp ne i64 ", r, ", 0"))
@@ -3884,6 +4056,7 @@ func (g *gen) emitIsCheck(recv string, rt *types.Type, target *types.Type, x *as
 func (g *gen) emitAsCheck(recv string, rt *types.Type, target *types.Type, x *ast.CallExpr) (string, *types.Type) {
 	c := g.curFn
 	if rt != nil && rt.Kind == types.KindUnknown {
+		target = g.subst(target)
 		tid := runtimeTypeID(target)
 		r := c.temp()
 		if isRefType(target) {
@@ -4065,7 +4238,7 @@ func (g *gen) emitBuiltinMethod(x *ast.CallExpr, ci *checker.CallInfo, name stri
 	case types.KindEnum:
 		if name == "name" {
 			// Return enum member name by matching value.
-			td := typeDefOfType(rt)
+			td := g.typeDefOfType(rt)
 			if td != nil {
 				val64 := g.toI64(recv, rt)
 				result := g.stringGlobal("")
@@ -4085,6 +4258,9 @@ func (g *gen) emitBuiltinMethod(x *ast.CallExpr, ci *checker.CallInfo, name stri
 			return g.emitPromiseMethod(x, recv, name, resT)
 		}
 	case types.KindUnknown:
+		if v, t, ok := g.emitReflectMethod(x, recv, name, resT); ok {
+			return v, t
+		}
 		// Dynamic method on unknown: try to_string-like conversions.
 		if name == "to_string" {
 			r := c.temp()
@@ -5028,9 +5204,9 @@ func (g *gen) spreadIntoSeq(vec string, targetKind types.Kind, targetElemT *type
 
 func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Type) (string, *types.Type) {
 	c := g.curFn
-	target := ci.Target
+	target := g.subst(ci.Target)
 	if target == nil {
-		target = resT
+		target = g.subst(resT)
 	}
 	if target == nil {
 		if len(x.Args) == 0 {
@@ -5069,7 +5245,7 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		return g.emitInitList(il, target)
 	case types.KindClass, types.KindStruct:
 		if len(x.Args) == 0 {
-			if td := typeDefOfType(target); td != nil {
+			if td := g.typeDefOfType(target); td != nil {
 				return g.emitImplicitCtorCall(td, x, nil, nil, resT)
 			}
 		}
@@ -5089,7 +5265,7 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 			}
 		}
 		// Fall through to constructor-style call if a class.
-		if td := typeDefOfType(target); td != nil {
+		if td := g.typeDefOfType(target); td != nil {
 			if fn := g.findDefaultCtor(td, len(x.Args)); fn != nil {
 				var args []string
 				args = append(args, "")
@@ -5283,14 +5459,17 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		v = g.convert(v, vt, target, x.Args[0].Value)
 		return v, target
 	}
+	// Box any concrete value into unknown, including reference types.
+	if target.Kind == types.KindUnknown {
+		if vt != nil && vt.Kind == types.KindUnknown {
+			return v, target
+		}
+		return g.boxValue(v, vt), target
+	}
 	// Reference conversions / interface casts.
 	if isRefType(target) {
 		if isRefType(vt) || vt.Kind == types.KindNil {
 			return v, target
-		}
-		// boxing scalar into unknown
-		if target.Kind == types.KindUnknown {
-			return g.boxValue(v, vt), target
 		}
 	}
 	return v, target

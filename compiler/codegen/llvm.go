@@ -71,6 +71,7 @@ type gen struct {
 	// curSubst maps generic type parameter names (without '#') to concrete
 	// types while emitting a monomorphized function body.
 	curSubst map[string]*types.Type
+	curFunc  *checker.FuncInfo
 }
 
 // Emit generates textual LLVM IR for the checked program.
@@ -110,16 +111,20 @@ func (g *gen) errf(node ast.Node, format string, args ...any) {
 }
 
 func (g *gen) run() {
+	g.collectTypeSpecs()
 	g.emitStructDecls()
+	g.emitSpecializedStructDecls()
 	g.collectFunctions()
 	g.emitRuntimeDecls()
 	g.emitTypeDescriptors()
+	g.emitSpecializedTypeDescriptors()
 	g.emitGlobals()
 	g.emitGlobalInit()
 	g.emitFDecls()
 	g.emitFunctionBodies()
 	g.emitMain()
 	g.emitLambdas()
+	g.emitReflectThunks()
 	g.emitTypeRegistrar()
 }
 
@@ -242,7 +247,7 @@ func (g *gen) emitStructDecls() {
 		for _, f := range td.AllFields {
 			fields = append(fields, g.llFieldType(f.Type))
 		}
-		b.WriteString(xm.StringCat("%struct.", td.Name, " = type { ", strings.Join(fields, ", "), " }\n"))
+		b.WriteString(xm.StringCat("%struct.", g.sanitize(td.Name), "_", xm.I(td.TypeID), " = type { ", strings.Join(fields, ", "), " }\n"))
 	}
 	g.extraGlobals = append(g.extraGlobals, b.String())
 }
@@ -423,6 +428,37 @@ func (g *gen) emitRuntimeDecls() {
 		"declare ptr @xm_promise_resolve(ptr)",
 		"declare ptr @xm_promise_reject(ptr)",
 		"declare ptr @xm_promise_await(ptr)",
+		"declare void @xm_fiber_yield()",
+		"declare ptr @xm_reflect_type(i64, ptr)",
+		"declare ptr @xm_reflect_value(ptr, ptr)",
+		"declare ptr @xm_reflect_name(ptr)",
+		"declare ptr @xm_reflect_kind(ptr)",
+		"declare i64 @xm_reflect_is_struct(ptr)",
+		"declare i64 @xm_reflect_is_class(ptr)",
+		"declare i64 @xm_reflect_is_enum(ptr)",
+		"declare i64 @xm_reflect_field_count(ptr)",
+		"declare ptr @xm_reflect_fields(ptr)",
+		"declare ptr @xm_reflect_field(ptr, ptr)",
+		"declare ptr @xm_reflect_methods(ptr)",
+		"declare ptr @xm_reflect_members(ptr)",
+		"declare i64 @xm_reflect_has_decorator(ptr, ptr)",
+		"declare ptr @xm_reflect_field_name(ptr)",
+		"declare ptr @xm_reflect_field_type(ptr)",
+		"declare ptr @xm_reflect_field_get(ptr)",
+		"declare void @xm_reflect_field_set(ptr, ptr)",
+		"declare ptr @xm_reflect_field_tag(ptr, ptr)",
+		"declare ptr @xm_reflect_method_name(ptr)",
+		"declare ptr @xm_reflect_member_name(ptr)",
+		"declare ptr @xm_reflect_member_value(ptr)",
+		"declare ptr @xm_reflect_call(ptr, ptr, ptr)",
+		"declare void @xm_reflect_register_type(i64, ptr, i64)",
+		"declare void @xm_reflect_register_field(i64, ptr, i64, i64, i64, i64)",
+		"declare void @xm_reflect_register_field_tag(i64, ptr, ptr, ptr)",
+		"declare void @xm_reflect_register_method(i64, ptr, i64, ptr)",
+		"declare void @xm_reflect_register_decorator(i64, ptr)",
+		"declare void @xm_reflect_register_member(i64, ptr, i64)",
+		"declare void @xm_vec_push_ref(ptr, ptr)",
+		"declare ptr @xm_vec_new(i64, i64)",
 		"declare ptr @xm_stdin_read_line()",
 		"declare ptr @xm_stdin_read_line_opt()",
 		"declare void @xm_console_clear()",
@@ -541,7 +577,16 @@ func (g *gen) specializeGenericFunc(fn *checker.FuncInfo, typeArgs []*types.Type
 		base = origin.Receiver.Name + "_" + origin.Name
 	}
 	if origin.IsCtor {
-		base = origin.Receiver.Name + "_ctor"
+		idx := 0
+		if origin.Receiver != nil {
+			for i, ct := range origin.Receiver.Ctors {
+				if ct == origin {
+					idx = i
+					break
+				}
+			}
+		}
+		base = origin.Receiver.Name + "_ctor_" + xm.I(idx)
 	}
 	sp.Mangled = sanitizeIdent(xm.StringCat("xm_g_", base, "__", typeKey(typeArgs)))
 	g.specs[key] = &sp
@@ -612,12 +657,12 @@ func (g *gen) funcName(fn *checker.FuncInfo) string {
 	}
 	// A generic call carries a substituted copy (GenericOrigin + TypeArgs):
 	// resolve it to the monomorphized specialization's mangled name.
-	if fn.GenericOrigin != nil || len(fn.TypeArgs) > 0 {
+	if fn.GenericOrigin != nil || len(fn.TypeArgs) > 0 || (fn.Decl != nil && len(fn.Decl.TypeParams) > 0) {
 		origin := fn.GenericOrigin
 		if origin == nil {
 			origin = fn
 		}
-		sp := g.specializeGenericFunc(origin, fn.TypeArgs)
+		sp := g.specializeGenericFunc(origin, g.substTypeArgs(fn.TypeArgs))
 		if sp != nil && sp != fn {
 			return g.funcName(sp)
 		}
@@ -695,12 +740,23 @@ func (g *gen) collectFunctions() {
 // ---------------------------------------------------------------------------
 
 func (g *gen) typeInfoSym(td *checker.TypeDef) string {
+	return g.typeInfoSymT(td, nil)
+}
+
+func (g *gen) typeInfoSymT(td *checker.TypeDef, t *types.Type) string {
+	td = g.instantiatedTD(td, t)
+	if td == nil {
+		return "xm_ti_unknown"
+	}
 	return xm.StringCat("xm_ti_", g.sanitize(td.Name), "_", xm.I(td.TypeID))
 }
 
 func (g *gen) emitTypeDescriptors() {
 	var b strings.Builder
 	for _, td := range g.info.Classes {
+		if len(td.TypeParams) > 0 {
+			continue
+		}
 		if td.Kind == "interface" {
 			// interfaces still need a descriptor so type_is can match them
 		}
@@ -965,9 +1021,23 @@ func (g *gen) emitMain() {
 	if mainFn != nil {
 		name := g.funcName(mainFn)
 		rt := mainFn.Result
+		elem := rt
+		if rt != nil && rt.Kind == types.KindPromise {
+			elem = rt.Elem
+		}
 		if rt == nil || rt.Kind == types.KindVoid {
 			c.emit(xm.StringCat("  call void @", name, "()"))
 			c.emit("  ret i32 0")
+		} else if rt.Kind == types.KindPromise {
+			c.emit(xm.StringCat("  %main_p = call ptr @", name, "()"))
+			c.emit("  %main_box = call ptr @xm_promise_await(ptr %main_p)")
+			if elem != nil && elem.Kind == types.KindInt && types.Equal(elem, types.I32) {
+				c.emit("  %main_i64 = call i64 @xm_box_get_i64(ptr %main_box, i64 5)")
+				c.emit("  %main_res = trunc i64 %main_i64 to i32")
+				c.emit("  ret i32 %main_res")
+			} else {
+				c.emit("  ret i32 0")
+			}
 		} else {
 			c.emit(xm.StringCat("  %main_res = call ", g.llType(rt), " @", name, "()"))
 			if g.llType(rt) == "i32" {
@@ -1013,9 +1083,20 @@ func (g *gen) emitTypeRegistrar() {
 		}
 	}
 	for _, td := range g.info.Classes {
+		if len(td.TypeParams) > 0 {
+			continue
+		}
 		sym := g.typeInfoSym(td)
 		c.emit(xm.StringCat("  call void @xm_register_type(ptr @", sym, ")"))
 	}
+	for _, td := range g.typeSpecs {
+		if td == nil {
+			continue
+		}
+		sym := xm.StringCat("xm_ti_", g.sanitize(td.Name), "_", xm.I(td.TypeID))
+		c.emit(xm.StringCat("  call void @xm_register_type(ptr @", sym, ")"))
+	}
+	g.emitReflectRegistrar(c, &data)
 	c.emit("  ret void")
 	c.terminated = true
 	g.curFn = saved
@@ -1229,13 +1310,117 @@ func (g *gen) typeOf(e ast.Expr) *types.Type {
 	return types.Unknown
 }
 
-// subst replaces generic type-parameter placeholders (#T) in a type using the
-// current specialization environment.
+func (g *gen) funcDisplayName() string {
+	fn := g.curFunc
+	if fn == nil {
+		return ""
+	}
+	name := fn.Name
+	if name == "" && fn.Decl != nil {
+		name = fn.Decl.Name
+	}
+	if fn.Receiver != nil && fn.IsCtor {
+		name = fn.Receiver.Name
+	}
+	if fn.IsDtor && fn.Receiver != nil {
+		name = "~" + fn.Receiver.Name
+	}
+	args := fn.TypeArgs
+	if len(args) == 0 && fn.GenericOrigin != nil {
+		args = fn.GenericOrigin.TypeArgs
+	}
+	ownGeneric := fn.Decl != nil && len(fn.Decl.TypeParams) > 0
+	if fn.GenericOrigin != nil && fn.GenericOrigin.Decl != nil && len(fn.GenericOrigin.Decl.TypeParams) > 0 {
+		ownGeneric = true
+	}
+	if ownGeneric && len(args) > 0 {
+		parts := make([]string, 0, len(args))
+		for _, a := range args {
+			if a != nil {
+				parts = append(parts, a.String())
+			}
+		}
+		if len(parts) > 0 {
+			name += "<" + strings.Join(parts, ", ") + ">"
+		}
+	}
+	return name
+}
+
+func (g *gen) classDisplayName() string {
+	fn := g.curFunc
+	if fn == nil || fn.Receiver == nil {
+		return ""
+	}
+	td := fn.Receiver
+	name := td.Name
+	args := fn.TypeArgs
+	if len(args) == 0 && td.Sem != nil {
+		args = td.Sem.Args
+	}
+	if len(args) == 0 && len(td.TypeParams) > 0 && g.curSubst != nil {
+		for _, tp := range td.TypeParams {
+			if at, ok := g.curSubst[tp.Name]; ok && at != nil {
+				args = append(args, at)
+			}
+		}
+	}
+	if len(args) > 0 {
+		parts := make([]string, 0, len(args))
+		for _, a := range args {
+			if a != nil {
+				parts = append(parts, a.String())
+			}
+		}
+		if len(parts) == len(args) && len(parts) > 0 {
+			name += "<" + strings.Join(parts, ", ") + ">"
+		}
+	}
+	return name
+}
+
 func (g *gen) subst(t *types.Type) *types.Type {
 	if g.curSubst == nil || t == nil {
 		return t
 	}
 	return substTypeVar(t, g.curSubst)
+}
+
+func (g *gen) substTypeArgs(args []*types.Type) []*types.Type {
+	if len(args) == 0 {
+		return args
+	}
+	out := make([]*types.Type, len(args))
+	for i, a := range args {
+		out[i] = g.subst(a)
+	}
+	return out
+}
+
+func (g *gen) resolveFunc(fn *checker.FuncInfo) *checker.FuncInfo {
+	if fn == nil {
+		return nil
+	}
+	if fn.Mangled != "" {
+		return fn
+	}
+	generic := fn.GenericOrigin != nil || len(fn.TypeArgs) > 0 || (fn.Decl != nil && len(fn.Decl.TypeParams) > 0) || (fn.Receiver != nil && len(fn.Receiver.TypeParams) > 0)
+	if !generic {
+		return fn
+	}
+	origin := fn.GenericOrigin
+	if origin == nil {
+		origin = fn
+	}
+	args := fn.TypeArgs
+	if len(args) == 0 {
+		args = origin.TypeArgs
+	}
+	sp := g.specializeGenericFunc(origin, g.substTypeArgs(args))
+	if sp != nil {
+		return sp
+	}
+	return fn
 }
 
 func (g *gen) valueSize(t *types.Type) int64 {

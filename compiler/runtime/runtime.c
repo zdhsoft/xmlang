@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 /* ------------------------------------------------------------------ */
 /* Type info and reference counting                                    */
@@ -1990,6 +1991,76 @@ void runtime_exit(int64_t code) {
     exit((int)code);
 }
 
+int64_t runtime_open(XmString *path, XmString *mode) {
+    if (!path || !path->data) return -22;
+    const char *m = (mode && mode->data) ? mode->data : "r";
+    int flags = O_RDONLY;
+    if (strcmp(m, "w") == 0 || strcmp(m, "write") == 0) {
+        flags = O_WRONLY | O_CREAT | O_TRUNC;
+    } else if (strcmp(m, "a") == 0 || strcmp(m, "append") == 0) {
+        flags = O_WRONLY | O_CREAT | O_APPEND;
+    } else if (strcmp(m, "r+") == 0) {
+        flags = O_RDWR;
+    } else if (strcmp(m, "w+") == 0) {
+        flags = O_RDWR | O_CREAT | O_TRUNC;
+    }
+    int fd = open(path->data, flags, 0644);
+    if (fd < 0) return -errno;
+    return fd;
+}
+
+int64_t runtime_close(int64_t fd) {
+    if (fd < 0) return -9;
+    if (close((int)fd) != 0) return -errno;
+    return 0;
+}
+
+XmString *runtime_read_all(int64_t fd) {
+    if (fd < 0) return xm_str_new("", 0);
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) xm_fatal("out of memory");
+    for (;;) {
+        if (len + 1024 > cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) xm_fatal("out of memory");
+            buf = nb;
+        }
+        ssize_t n = read((int)fd, buf + len, 1024);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            return xm_str_new("", 0);
+        }
+        if (n == 0) break;
+        len += (size_t)n;
+    }
+    XmString *s = xm_str_new(buf, (int64_t)len);
+    free(buf);
+    return s;
+}
+
+int64_t runtime_write_all(int64_t fd, XmString *data) {
+    if (!data) return -22;
+    return runtime_write(fd, data, 0);
+}
+
+int64_t runtime_exists(XmString *path) {
+    if (!path || !path->data) return 0;
+    return access(path->data, F_OK) == 0 ? 1 : 0;
+}
+
+double runtime_sqrt(double x) { return sqrt(x); }
+double runtime_pow(double x, double y) { return pow(x, y); }
+double runtime_sin(double x) { return sin(x); }
+double runtime_cos(double x) { return cos(x); }
+double runtime_tan(double x) { return tan(x); }
+double runtime_floor(double x) { return floor(x); }
+double runtime_ceil(double x) { return ceil(x); }
+double runtime_round(double x) { return round(x); }
+double runtime_fabs(double x) { return fabs(x); }
+
 extern int64_t xm_rt_argc;
 extern char **xm_rt_argv;
 extern XmVector *xm_vec_new(int64_t elem_size, int64_t elem_ref);
@@ -2432,3 +2503,5 @@ double xm_opt_get_or_f64(void *o, double def) {
 void *xm_box_obj_tid(void *o, int64_t tid) {
     return xm_box_ref(tid, o);
 }
+
+#include "reflect.c"

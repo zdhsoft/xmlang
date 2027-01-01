@@ -356,3 +356,40 @@ void main() {
 		t.Fatalf("expected private constructor diagnostic, got:\n%s", list.String())
 	}
 }
+
+func TestComparableRejectsBool(t *testing.T) {
+	src := `T max<T>(T a, T b) where T: Comparable {
+    if (a > b) { return a; }
+    return b;
+}
+void main() {
+    println(max(true, false));
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if !list.HasErrors() || !strings.Contains(list.String(), "does not satisfy constraint Comparable") {
+		t.Fatalf("expected Comparable diagnostic, got:\n%s", list.String())
+	}
+}
+
+func TestStdlibImportsCheck(t *testing.T) {
+	src := `import std.math;
+import std.string;
+import std.collections;
+import std.json;
+import std.fs;
+import std.error;
+
+void main() {
+    println(sqrt(9.0));
+    println(repeat("a", 2));
+    auto v = vector<i32>{2, 1};
+    sort(v);
+    println(to_json(v[0]));
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if list.HasErrors() {
+		t.Fatalf("stdlib imports should check, got:\n%s", list.String())
+	}
+}

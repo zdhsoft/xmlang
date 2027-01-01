@@ -1507,18 +1507,37 @@ func (c *Checker) checkBracedCall(e *ast.CallExpr) *types.Type {
 	// If target is a user class, resolve constructor overload with init elements.
 	if td != nil && td.Kind == "class" {
 		c.checkInitListWithHint(e.Init, target, td)
-		// Constructor selection.
-		var ctor *FuncInfo
-		if len(e.Init.Elems) == 0 {
-			ctor = c.pickCtor(td, nil)
-		} else {
-			argTypes := make([]*types.Type, len(e.Init.Elems))
-			for i, el := range e.Init.Elems {
-				argTypes[i] = c.Info.Types[el.Value]
-			}
-			ctor = c.pickCtor(td, argTypes)
+		// Constructor selection. Generic classes substitute type parameters first
+		// so `Box<i32>{7}` matches `Box(i32)` rather than `Box(#T)`.
+		ctors := td.Ctors
+		if target != nil && len(target.Args) > 0 {
+			ctors = c.substituteMethods(td.Ctors, target)
 		}
-		ci := &CallInfo{Kind: CallCtor, TypeDef: td, IsCtor: true, Type: target}
+		var ctor *FuncInfo
+		argTypes := make([]*types.Type, len(e.Init.Elems))
+		for i, el := range e.Init.Elems {
+			argTypes[i] = c.Info.Types[el.Value]
+		}
+		if len(ctors) > 0 {
+			var ambiguous bool
+			ctor, ambiguous = c.pickOverload(ctors, argTypes, e)
+			if ctor == nil && len(e.Init.Elems) == 0 {
+				ctor = c.pickCtor(td, nil)
+				if ctor != nil && target != nil && len(target.Args) > 0 {
+					subs := c.substituteMethods([]*FuncInfo{ctor}, target)
+					if len(subs) > 0 {
+						ctor = subs[0]
+					}
+				}
+			} else if ctor == nil && ambiguous {
+				c.diagAt(e, "ambiguous constructor call for %s", td.Name)
+			}
+		}
+		var instArgs []*types.Type
+		if target != nil {
+			instArgs = target.Args
+		}
+		ci := &CallInfo{Kind: CallCtor, TypeDef: td, IsCtor: true, Type: target, Args: argTypes, TypeArgs: instArgs}
 		if ctor != nil {
 			c.checkMemberAccess(e, ctor.Receiver, ctor.Access, td.Name, "constructor")
 			ci.Func = ctor
@@ -1536,6 +1555,24 @@ func (c *Checker) checkBracedCall(e *ast.CallExpr) *types.Type {
 	}
 	c.Info.Types[e] = target
 	return target
+}
+
+func (c *Checker) promiseTypeOf(fun ast.Expr) *types.Type {
+	switch f := fun.(type) {
+	case *ast.TypeExprNode:
+		t := c.resolveTypeRefIn(c.mod, f.Type)
+		if t != nil && t.Kind == types.KindPromise {
+			return t
+		}
+	case *ast.Ident:
+		if f.Name == "Promise" {
+			if len(f.TypeArgs) == 1 {
+				return types.Promise(c.resolveTypeRefIn(c.mod, f.TypeArgs[0]))
+			}
+			return types.Promise(types.Unknown)
+		}
+	}
+	return nil
 }
 
 func (c *Checker) resolveCalleeTypeDef(fun ast.Expr) *TypeDef {
@@ -1833,12 +1870,7 @@ func (c *Checker) checkGenericFuncCall(e *ast.CallExpr, fs []*FuncInfo, typeArgs
 			if i >= len(argTypes) {
 				break
 			}
-			if p.Type != nil && p.Type.Kind == types.KindUnknown && strings.HasPrefix(p.Type.Name, "#") {
-				tn := strings.TrimPrefix(p.Type.Name, "#")
-				if _, ok := subst[tn]; !ok {
-					subst[tn] = argTypes[i]
-				}
-			}
+			collectTypeSubst(p.Type, argTypes[i], subst)
 		}
 		for _, tp := range fi.Decl.TypeParams {
 			if at, ok := subst[tp.Name]; ok {
@@ -1919,7 +1951,25 @@ func (c *Checker) satisfiesConstraint(t *types.Type, con string) bool {
 	switch con {
 	case "Numeric":
 		return t.Kind == types.KindInt || t.Kind == types.KindF64 || t.Kind == types.KindDecimal || t.Kind == types.KindByte || t.Kind == types.KindUint
-	case "Comparable", "Equatable", "Hashable":
+	case "Comparable":
+		switch t.Kind {
+		case types.KindInt, types.KindUint, types.KindByte, types.KindF64,
+			types.KindChar, types.KindString, types.KindDecimal, types.KindEnum:
+			return true
+		}
+		td := c.typeDefOf(t)
+		if td != nil {
+			if t.Kind == types.KindStruct || t.Kind == types.KindClass {
+				return true
+			}
+			for _, it := range td.Interfaces {
+				if it.Name == con {
+					return true
+				}
+			}
+		}
+		return false
+	case "Equatable", "Hashable":
 		switch t.Kind {
 		case types.KindInt, types.KindUint, types.KindByte, types.KindF64, types.KindBool,
 			types.KindChar, types.KindString, types.KindDecimal, types.KindEnum:
@@ -2014,38 +2064,11 @@ func (c *Checker) concretizeGeneric(fi *FuncInfo, typeArgs []*types.Type, argTyp
 	}
 	if len(typeArgs) == 0 {
 		subst := map[string]*types.Type{}
-		var collect func(p *types.Type, a *types.Type)
-		collect = func(p *types.Type, a *types.Type) {
-			if p == nil || a == nil || a.Kind == types.KindUnknown {
-				return
-			}
-			if p.Kind == types.KindUnknown && strings.HasPrefix(p.Name, "#") {
-				tn := strings.TrimPrefix(p.Name, "#")
-				if _, ok := subst[tn]; !ok {
-					subst[tn] = a
-				}
-				return
-			}
-			// Walk matching composite shapes: vector<T>, optional<T>, Promise<T>, map<K,V>.
-			switch p.Kind {
-			case types.KindVector, types.KindArray, types.KindSet, types.KindOptional, types.KindPromise:
-				if a.Elem != nil {
-					collect(p.Elem, a.Elem)
-				}
-			case types.KindMap:
-				if a.Key != nil {
-					collect(p.Key, a.Key)
-				}
-				if a.Val != nil {
-					collect(p.Val, a.Val)
-				}
-			}
-		}
 		for i, p := range fi.Params {
 			if i >= len(argTypes) {
 				break
 			}
-			collect(p.Type, argTypes[i])
+			collectTypeSubst(p.Type, argTypes[i], subst)
 		}
 		for _, tp := range fi.Decl.TypeParams {
 			if at, ok := subst[tp.Name]; ok {
@@ -2098,6 +2121,38 @@ func joinTypes(ts []*types.Type) string {
 	return strings.Join(parts, ", ")
 }
 
+// collectTypeSubst records type-parameter bindings by matching a parameter
+// type against an argument type, including nested shapes and #T placeholders
+// that appear while checking an uninstantiated generic body.
+func collectTypeSubst(p *types.Type, a *types.Type, subst map[string]*types.Type) {
+	if p == nil || a == nil {
+		return
+	}
+	if a.Kind == types.KindUnknown && !strings.HasPrefix(a.Name, "#") {
+		return
+	}
+	if p.Kind == types.KindUnknown && strings.HasPrefix(p.Name, "#") {
+		tn := strings.TrimPrefix(p.Name, "#")
+		if _, ok := subst[tn]; !ok {
+			subst[tn] = a
+		}
+		return
+	}
+	switch p.Kind {
+	case types.KindVector, types.KindArray, types.KindSet, types.KindOptional, types.KindPromise, types.KindPointer:
+		if a.Elem != nil {
+			collectTypeSubst(p.Elem, a.Elem, subst)
+		}
+	case types.KindMap:
+		if a.Key != nil {
+			collectTypeSubst(p.Key, a.Key, subst)
+		}
+		if a.Val != nil {
+			collectTypeSubst(p.Val, a.Val, subst)
+		}
+	}
+}
+
 func (c *Checker) checkArgsAgainst(e *ast.CallExpr, fi *FuncInfo, _ []*types.Type) {
 	argTypes := make([]*types.Type, 0, len(e.Args))
 	for _, a := range e.Args {
@@ -2123,7 +2178,21 @@ func (c *Checker) checkArgsWithTypes(e *ast.CallExpr, fi *FuncInfo, argTypes []*
 				c.diagAt(e, "expected at least %d arguments, got %d", fixed, len(e.Args))
 			}
 		} else if len(e.Args) != len(fi.Params) {
-			c.diagAt(e, "expected %d arguments, got %d", len(fi.Params), len(e.Args))
+			minArgs := len(fi.Params)
+			if fi.Decl != nil {
+				for minArgs > 0 && minArgs-1 < len(fi.Decl.Params) && fi.Decl.Params[minArgs-1].Default != nil {
+					minArgs--
+				}
+			}
+			if len(e.Args) < minArgs || len(e.Args) > len(fi.Params) {
+				c.diagAt(e, "expected %d arguments, got %d", len(fi.Params), len(e.Args))
+			} else if fi.Decl != nil {
+				for i := len(e.Args); i < len(fi.Decl.Params); i++ {
+					if fi.Decl.Params[i].Default != nil {
+						c.checkExpr(fi.Decl.Params[i].Default, false)
+					}
+				}
+			}
 		}
 	}
 	for i, a := range e.Args {
@@ -2195,8 +2264,16 @@ func (c *Checker) pickOverload(fs []*FuncInfo, argTypes []*types.Type, call *ast
 					if len(call.Args) < fixed {
 						ok = false
 					}
-				} else if len(call.Args) != len(fi.Params) {
-					ok = false
+				} else {
+					minArgs := len(fi.Params)
+					if fi.Decl != nil {
+						for minArgs > 0 && minArgs-1 < len(fi.Decl.Params) && fi.Decl.Params[minArgs-1].Default != nil {
+							minArgs--
+						}
+					}
+					if len(call.Args) < minArgs || len(call.Args) > len(fi.Params) {
+						ok = false
+					}
 				}
 			}
 		}
@@ -2316,6 +2393,45 @@ func (c *Checker) checkMemberCallRaw(e *ast.CallExpr, me *ast.MemberExpr) *types
 		if md, ok := c.mod.Aliases[id.Name]; ok {
 			return c.checkModuleCall(e, me, md)
 		}
+	}
+	// Promise<T>.resolve / Promise<T>.reject as static factories.
+	if pt := c.promiseTypeOf(me.X); pt != nil && (me.Name == "resolve" || me.Name == "reject") {
+		elem := pt.Elem
+		if elem == nil {
+			elem = types.Unknown
+		}
+		argTypes := make([]*types.Type, 0, len(e.Args))
+		for _, a := range e.Args {
+			argTypes = append(argTypes, c.checkExpr(a.Value, false))
+		}
+		if me.Name == "resolve" {
+			if elem.Kind == types.KindVoid {
+				if len(e.Args) != 0 {
+					c.diagAt(e, "Promise<void>.resolve expects 0 arguments, got %d", len(e.Args))
+				}
+			} else if len(e.Args) != 1 {
+				c.diagAt(e, "Promise.resolve expects 1 argument, got %d", len(e.Args))
+			} else {
+				c.assignCheck(e.Args[0].Value, elem, "Promise.resolve argument")
+			}
+		} else if len(e.Args) != 1 {
+			c.diagAt(e, "Promise.reject expects 1 argument, got %d", len(e.Args))
+		}
+		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "promise." + me.Name, RecvExpr: me.X, RecvType: pt, Args: argTypes, Type: pt}
+		c.Info.Types[e] = pt
+		return pt
+	}
+	// Enum type static method: `Color.name()`.
+	if td := c.resolveCalleeTypeDef(me.X); td != nil && td.Kind == "enum" && me.Name == "name" {
+		for _, a := range e.Args {
+			c.checkExpr(a.Value, false)
+		}
+		if len(e.Args) != 0 {
+			c.diagAt(e, "enum type name() expects 0 arguments")
+		}
+		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "enum.type_name", RecvExpr: me.X, TypeDef: td, Type: types.String}
+		c.Info.Types[e] = types.String
+		return types.String
 	}
 	// Type-qualified static method or constructor: `Counter::create()` / `Color.Red`.
 	if td := c.resolveCalleeTypeDef(me.X); td != nil && td.Kind != "enum" {
@@ -3083,9 +3199,9 @@ func (c *Checker) checkNameOf(e *ast.NameOfExpr) *types.Type {
 
 func (c *Checker) checkReflect(e *ast.ReflectExpr) *types.Type {
 	if e.IsType && e.Type != nil {
-		c.resolveTypeRefIn(c.mod, e.Type)
+		c.Info.ReflectTypes[e] = c.resolveTypeRefIn(c.mod, e.Type)
 	} else if e.X != nil {
-		c.checkExpr(e.X, false)
+		c.Info.ReflectTypes[e] = c.checkExpr(e.X, false)
 	}
 	// Reflection value type: the runtime type object is represented as `unknown`.
 	return types.Unknown
@@ -3122,9 +3238,16 @@ func (c *Checker) checkBuiltinOrConvert(e *ast.CallExpr, target *types.Type, typ
 	for _, a := range e.Args {
 		args = append(args, c.checkExpr(a.Value, false))
 	}
-	if target == nil || target.Kind == types.KindUnknown {
+	if target == nil {
 		c.diagAt(e, "unknown conversion target")
 		return types.Unknown
+	}
+	if target.Kind == types.KindUnknown {
+		// `unknown(x)` boxes any value; type-parameter placeholders (`#T`) convert similarly.
+		c.Info.Calls[e] = &CallInfo{Kind: CallConvert, Target: target, Type: target, IsConversion: true, Args: args}
+		c.Info.Types[e] = target
+		c.Info.CastTargets[e] = target
+		return target
 	}
 	// Generic constructors like vector<i32>(...) unlikely; handle builtin collections in braced path.
 	switch target.Kind {
@@ -3183,6 +3306,38 @@ func (c *Checker) builtinMethod(recvT *types.Type, name string, typeArgs []*ast.
 	if recvT.Kind == types.KindEnum {
 		switch name {
 		case "name":
+			return mk(types.String)
+		}
+	}
+	if recvT.Kind == types.KindUnknown {
+		switch name {
+		case "name", "kind", "tag":
+			if name == "tag" {
+				return mk(types.String, ParamInfo{Name: "key", Type: types.String})
+			}
+			return mk(types.String)
+		case "is_struct", "is_class", "is_enum", "has_decorator":
+			if name == "has_decorator" {
+				return mk(types.Bool, ParamInfo{Name: "name", Type: types.String})
+			}
+			return mk(types.Bool)
+		case "field_count", "method_count":
+			return mk(types.I32)
+		case "fields", "methods", "members":
+			return mk(types.Vector(types.Unknown))
+		case "field", "method":
+			return mk(types.Unknown, ParamInfo{Name: "name", Type: types.String})
+		case "type":
+			return mk(types.Unknown)
+		case "get", "value":
+			return mk(types.Unknown)
+		case "set":
+			return mk(types.Void, ParamInfo{Name: "v", Type: types.Unknown})
+		case "call":
+			return mk(types.Unknown, ParamInfo{Name: "name", Type: types.String})
+		case "get_decorator":
+			return mk(types.Unknown, ParamInfo{Name: "name", Type: types.String})
+		case "to_string":
 			return mk(types.String)
 		}
 	}
@@ -3375,7 +3530,7 @@ func (c *Checker) checkBuiltinMethodCall(e *ast.CallExpr, me *ast.MemberExpr, re
 		argTypes = append(argTypes, at)
 	}
 	// Validate fixed parameter types (best-effort for builtins).
-	if fi.Name != "map" && fi.Name != "filter" && fi.Name != "for_each" {
+	if fi.Name != "map" && fi.Name != "filter" && fi.Name != "for_each" && fi.Name != "call" {
 		if len(e.Args) != len(fi.Params) && !(fi.Name == "substring" && len(e.Args) == 1) {
 			c.diagAt(e, "method %s expects %d arguments, got %d", me.Name, len(fi.Params), len(e.Args))
 		}
@@ -3399,7 +3554,7 @@ func (c *Checker) checkBuiltinMethodCall(e *ast.CallExpr, me *ast.MemberExpr, re
 			}
 		}
 	}
-	bi := &CallInfo{Kind: CallBuiltin, Method: fi, Builtin: "method:" + me.Name, RecvType: recvT, RecvExpr: me.X, Args: argTypes, Type: res}
+	bi := &CallInfo{Kind: CallBuiltin, Method: fi, Builtin: "method:" + me.Name, RecvType: recvT, RecvExpr: me.X, Args: argTypes, TypeArgs: c.resolveTypeArgs(me.TypeArgs), Type: res}
 	c.Info.Calls[e] = bi
 	c.Info.Types[e] = res
 	return res

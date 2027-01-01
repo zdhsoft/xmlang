@@ -4,7 +4,9 @@
 
 第一版用 **Go** 实现一个最小可用编译器，能编译并运行简单程序。后续逐步完善，最终用 xmcpp 自举。语言规范见 `language-spec.md`，需求见 `requirements.md`，架构见 `architecture.md`，语法糖脱糖规则见 `syntactic-sugar.md`。
 
-> 当前状态（2027-01-01）：Phase 0-6 主链路已打通；`go test ./compiler/...` 通过。已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口实现与旧写法报错、`init` 块与构造顺序、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链修复。
+> 当前状态（2027-01-01）：Phase 0-5 已完成；Phase 6 的语言面、标准库、REPL 与工具链已落地，`go test ./compiler/...` 通过，`examples/` 下示例可编译运行。已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口、`init`、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链、async/`Promise` 语法与同步 Promise 模型、反射与字段 tag、`std.fs`/`std.math`/`std.string`/`std.collections`/`std.json`、`FileError`、`xmcpp.toml`。
+>
+> 尚未完成、不计入 Phase 6 收口：真正的纤程调度与线程池、`std.http`（v0.2 可选）、`std.json` 的 `omitempty`（运行时 `FieldInfo.tag()` 目前只返回逗号前的第一段）、Phase 7 自举。
 
 ---
 
@@ -68,9 +70,9 @@
   - `interface` 不能声明字段/构造/析构/方法体
 - [x] `const` 不可修改、`#const` 不可重定义
 - [x] 多返回值与解构 arity 检查
-- [ ] 泛型实例化收集与约束检查（`Equatable`/`Comparable`/`Hashable`/`Numeric`）
-  - 已存在：`monomorph` 包与 `where`/内联约束语法解析
-  - 待补：泛型函数类型参数替换仍报 `unknown type "T"`，泛型类构造（如 `Box<i32>(3)`）尚未打通，约束检查未实现
+- [x] 泛型实例化收集与约束检查（`Equatable`/`Comparable`/`Hashable`/`Numeric`）
+  - 泛型函数/类按调用点单态化；`Box<i32>(7)` / `Box<i32>{7}` 可构造
+  - `Comparable` 不含 `bool`（`bool` 仅满足 `Equatable`/`Hashable`）
 - [x] 异步上下文检查（`await` 位置）
 - [x] 语法糖脱糖（或与 Parser 协作完成 AST Lowering）
 - [x] 类外成员实现检查（须与类声明同文件、匹配类内声明签名与 `const`、禁止重复定义；`compiler/checker/checker_test.go`）
@@ -89,7 +91,7 @@
 - [x] 引用类型布局（引用计数头）与分配/释放
 - [x] 容器基础支持（`array`、`vector`、`map`、`set`、`optional`；含默认构造为空容器、`map` 新键下标赋值插入、`map` 范围遍历条目、`set` 去重与 `contains`）
 - [x] 控制流（`if`、循环、`switch`、`break`/`continue`/`out`；`if/else` 与 `try/catch/finally` 分支不截获块级 `break`/`out`）
-- [ ] `defer` 清理路径（当前 `defer` 在声明处立即求值，尚未在块退出 / `return` / `break` / `out` / 异常路径按 LIFO 顺序执行）
+- [x] `defer` 清理路径（块退出 / `return` / `break` / `continue` / `out` / 异常路径按 LIFO 顺序执行）
 - [x] 函数调用、重载、类方法/虚派发/接口动态派发、构造/析构（含类外成员实现）
 - [x] 异常运行时接入（`try`/`catch`/`finally`/`throw`）
 - [x] 链接生成单一独立可执行文件（静态并入运行时与用到的标准库，类似 Go 的 `go build` 产物，无额外运行时/动态库依赖）
@@ -124,14 +126,17 @@ void main() {
   - `struct` 可有 public 方法/构造/`init`；接口通过 `impl:` 实现
 - [x] 3. `import` / `export` / 模块解析与多入口构建（`checkMain` 检测多 `main`；`build` 支持逐文件构建）
 - [x] 4. 字符串方法、容器 API 与 `decimal`：字符串方法/容器 API 可用；`decimal` 运行时与 `decimal a = 1.5;`、`decimal` 算术已可用（原 codegen 浮点字面量误把 `double` 转 `ptr` 的缺陷已修复）
-- [ ] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()`、`if (auto x = opt)`、`optional<i32>`/`optional<string>?.length()` 与 `??` 组合已可用；`optional<struct>` 的 `?.field` 仍会生成 IR 类型不匹配（`store ptr %i32`）
-- [ ] 6. 错误处理完善（标准 `Error`、`IoError` 已实现；`FileError`、`[T, error]`、异常与 `defer` 交互待补）
-- [ ] 7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）：泛型语法与 `monomorph` 框架已存在，实例化/约束检查未完成（泛型函数仍报 `unknown type "T"`，泛型类构造未打通）；`__FUNC__`/`__CLASS__`/`__LINE__` 尚未作为内置表达式解析
-- [ ] 8. 反射、装饰器、字段 tag 与 `std.json`：tag/装饰器已解析保存，运行时反射与 `std.json` 未实现
-- [ ] 9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）：当前 `Promise` 为同步执行模型占位实现
-- [ ] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：已有 `std.io`、`std.console`、`std.env`、`std.error` 及 `langlib/internal/*`；`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 待实现
+- [x] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()` / `unknown.to_string()`、`if (auto x = opt)`、`optional<struct>?.field` 与 `??` 组合已可用
+- [x] 6. 错误处理完善（标准 `Error`、`IoError`、`FileError`；`[T, error]`；异常路径执行 `defer`）
+- [x] 7. 泛型约束与单态化（跨模块实例化、`__FUNC__`/`__CLASS__` 含具体类型实参）
+- [x] 8. 反射、装饰器、字段 tag 与 `std.json`：运行时 TypeInfo/FieldInfo/MethodInfo，`to_json`/`from_json<T>` 按 `json` tag 工作
+- [x] 9. `async` / `await` / `Promise` / `yield` 语法与同步 Promise 模型：`async` 函数返回 `Promise<T>`，`await` 取回结果，`Promise.resolve/reject` 可用，示例 `5_7_async` 可运行
+  - 待补：按 CPU 核心数创建工作线程的线程池、协作式纤程调度；当前 `await` 不挂起纤程，`yield` 为空操作
+- [x] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：`std.io`、`std.console`、`std.env`、`std.error`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 及 `langlib/internal/*`
+  - `std.json` 已支持 `to_json` / `from_json<T>`、`json:"-"`；`omitempty` 仍待 `FieldInfo.tag()` 返回完整 tag 值
+  - `std.http` 为 v0.2 可选规划，尚未实现
 - [x] 11. REPL（`xmcpp repl` 或 TTY 下直接运行 `xmcpp`）：交互式读取-求值-打印、表达式自动打印（字符串带引号转义、枚举按成员名）、多行续行 `NeedsMore`、状态持久化与静音重放、声明/函数/类外成员/运算符重载重定义、单行多声明拆分、容器与解构状态保持、`unknown` 动态检查、`lambda` 闭包、模块导入去重、错误恢复与 `.help`/`.exit`/`.quit`/`.clear`/`.vars`/`.funcs`/`.src` 元命令；测试见 `compiler/repl/repl_test.go`
-- [ ] 12. 工具链完善：`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`run`/`build`/`check` 已可用；`xmcpp.toml` 待实现
+- [x] 12. 工具链完善：`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`run`/`build`/`check`、`xmcpp.toml`（`[project].entry` 与 `[[targets]]`；命令行入口覆盖配置；无参数时若存在配置则按配置运行，否则在 TTY 下进入 REPL）
 
 ### 审核与修复记录
 
@@ -153,7 +158,8 @@ void main() {
 - **容器**：修复 `map[k] = v` 对新键解引用空指针崩溃、`for (auto e : map)` 缺少 `{key,value}` 条目结构、`set` 元素槽宽（8 字节）与运行时 `key_cmp` 不一致导致去重/`contains` 失效。
 - **语义/类型**：修复默认构造的 `vector`/`map`/`set` 被设为 null、显式 `unknown` 被初始值类型覆盖、`if (auto x = opt)` 条件变量槽类型错误、缺失 `xm_box_as_*` 声明、`as` 不能作为成员方法名。
 - **类外成员实现**：解析与检查支持 `Class::member` 形式（含构造/析构/运算符重载），统一绑定到类内声明参与方法检查与代码生成；修复析构函数类型描述符符号缺少 `@` 的问题。
-- **已知待修问题**：`defer` LIFO 与退出路径清理、`optional<struct>` 的 `?.field` IR 类型不匹配、泛型函数/类实例化、`__FUNC__`/`__LINE__` 表达式解析。
+- **Phase 0-6 审核**：标准库、反射 JSON、泛型嵌套实例化、结构体默认初始化、`unknown` 装箱与 `to_string`、LLVM 类型名按 TypeID 去重、`xmcpp.toml` 入口解析已落地；示例与 `compiler/driver` 端到端测试覆盖上述路径。
+- **仍开放**：同步 Promise 尚未换成线程池 + 纤程调度；`FieldInfo.tag("json")` 截断 `,omitempty`，导致 `std.json` 无法按完整 tag 识别空值省略。
 
 ---
 
@@ -189,22 +195,33 @@ void main() {
 
 ## Phase 7：自举准备（远期）
 
-- 用 xmcpp 重写部分编译器模块
-- 实现自举
+- [ ] 用 xmcpp 重写部分编译器模块
+- [ ] 实现自举
+
+---
+
+## 后续待办
+
+按优先级：
+
+1. 纤程调度与线程池：`await` 挂起当前纤程，工作线程数等于 CPU 逻辑核心数
+2. `FieldInfo.tag()` 返回完整 tag 值，`std.json` 落实 `omitempty`
+3. `std.http`（v0.2 可选）
+4. Phase 7 自举
 
 ---
 
 ## 里程碑
 
-| 里程碑 | 目标 | 预计时间 |
-|--------|------|----------|
-| M1 | Hello World 能运行 | 2-3 周 |
-| M2 | 支持函数、变量、基本控制流、枚举/switch、语法糖 | +2 周 |
-| M3 | 支持 import、多文件与多入口构建 | +2 周 |
-| M4 | 支持类、结构体、接口、泛型基础；含真别名、`impl:`、`struct` 方法与 `init` | +3 周 |
-| M5 | 标准库、反射/装饰器/tag、编译开关完整支持 | +3 周 |
-| M6 | 并发运行时与 Promise | +3 周 |
-| M7 | 可用的 REPL 与工具链 | +2 周 |
+| 里程碑 | 目标 | 状态 |
+|--------|------|------|
+| M1 | Hello World 能运行 | 已完成 |
+| M2 | 支持函数、变量、基本控制流、枚举/switch、语法糖 | 已完成 |
+| M3 | 支持 import、多文件与多入口构建 | 已完成 |
+| M4 | 支持类、结构体、接口、泛型基础；含真别名、`impl:`、`struct` 方法与 `init` | 已完成 |
+| M5 | 标准库、反射/装饰器/tag、编译开关完整支持 | 已完成（`std.http` 除外；`omitempty` 待补） |
+| M6 | 并发运行时与 Promise | 部分完成：语法与同步 Promise 可用，线程池/纤程调度未实现 |
+| M7 | 可用的 REPL 与工具链 | 已完成 |
 
 ---
 

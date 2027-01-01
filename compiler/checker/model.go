@@ -307,6 +307,7 @@ type Info struct {
 	Coalesce       map[*ast.BinaryExpr]*types.Type
 	OptionalChains map[*ast.MemberExpr]bool
 	NameOf         map[*ast.NameOfExpr]string
+	ReflectTypes   map[*ast.ReflectExpr]*types.Type
 	CatchTypes     map[*ast.CatchClause]*types.Type
 
 	Modules    []*ModuleInfo
@@ -347,6 +348,7 @@ func newInfo(list *diag.List) *Info {
 		Coalesce:       map[*ast.BinaryExpr]*types.Type{},
 		OptionalChains: map[*ast.MemberExpr]bool{},
 		NameOf:         map[*ast.NameOfExpr]string{},
+		ReflectTypes:   map[*ast.ReflectExpr]*types.Type{},
 		CatchTypes:     map[*ast.CatchClause]*types.Type{},
 		Diag:           list,
 	}

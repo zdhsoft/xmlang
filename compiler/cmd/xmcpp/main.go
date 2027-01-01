@@ -21,6 +21,7 @@ Usage:
   xmcpp check <file.xmcpp>        type-check only
   xmcpp repl                      start interactive REPL (also xmcpp on a TTY)
   xmcpp --emit-llvm <file>        print LLVM IR
+  xmcpp                           load xmcpp.toml when present, otherwise REPL on a TTY
   xmcpp --help                    show this help
 
 Compile switches:
@@ -30,13 +31,6 @@ Compile switches:
 `
 
 func main() {
-	if len(os.Args) < 2 {
-		if repl.IsTerminal(os.Stdin) {
-			os.Exit(repl.Run(driver.Options{}))
-		}
-		fmt.Fprint(os.Stderr, usageText)
-		os.Exit(2)
-	}
 	cmd := ""
 	opts := driver.Options{}
 	var files []string
@@ -99,6 +93,18 @@ func main() {
 	if cmd == "repl" {
 		os.Exit(repl.Run(opts))
 	}
+
+	tomlOutputs := map[string]string{}
+	if len(files) == 0 && cmd != "repl" {
+		if cfgPath := driver.FindProjectConfig("."); cfgPath != "" {
+			cfg, err := driver.LoadProjectConfig(cfgPath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "cannot load %s: %v\n", cfgPath, err)
+				os.Exit(1)
+			}
+			files, tomlOutputs = driver.ResolveEntries(nil, cfg)
+		}
+	}
 	if len(files) == 0 && cmd == "" && repl.IsTerminal(os.Stdin) {
 		os.Exit(repl.Run(opts))
 	}
@@ -115,7 +121,17 @@ func main() {
 	}
 
 	exitCode := 0
+	cliOutput := opts.Output
 	for _, f := range files {
+		opts.Output = cliOutput
+		if opts.Output == "" {
+			if out, ok := tomlOutputs[f]; ok {
+				opts.Output = out
+			}
+		} else if len(files) > 1 && (strings.HasSuffix(opts.Output, "/") || isDir(opts.Output)) {
+			base := strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
+			opts.Output = filepath.Join(opts.Output, base)
+		}
 		switch cmd {
 		case "build":
 			res := driver.Build(f, opts)
@@ -153,10 +169,11 @@ func main() {
 				fmt.Print(res.IR)
 				continue
 			}
-			if opts.Output == "" {
-				opts.Output = filepath.Join(os.TempDir(), xm.StringCat("xmcpp-run-", filepath.Base(strings.TrimSuffix(f, filepath.Ext(f)))))
+			runOpts := opts
+			if runOpts.Output == "" {
+				runOpts.Output = filepath.Join(os.TempDir(), xm.StringCat("xmcpp-run-", filepath.Base(strings.TrimSuffix(f, filepath.Ext(f)))))
 			}
-			code, res := driver.Run(f, runArgs, opts)
+			code, res := driver.Run(f, runArgs, runOpts)
 			if res.Diag.Len() > 0 {
 				fmt.Fprint(os.Stderr, res.Diag.String())
 			}
@@ -172,4 +189,9 @@ func main() {
 		}
 	}
 	os.Exit(exitCode)
+}
+
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
 }

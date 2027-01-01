@@ -42,7 +42,7 @@ macOS 不把原始 SVC 号当作稳定 ABI，Go 也是走 `libSystem.B.dylib`。
 
 ```
 langlib/
-├── std/                 # 对外模块：std.io、std.console、std.env、std.error
+├── std/                 # 对外模块：std.io、std.console、std.env、std.error、std.fs、std.math、std.string、std.collections、std.json
 ├── internal/            # 库内部模块：syscall、bufio、strconv、format、sys
 └── README.md
 ```
@@ -54,7 +54,12 @@ langlib/
 | `std.io` | `fmt.Print` / `Println` / `Sprint` | `print`、`println`、`eprint`、`eprintln`、`sprint`、`sprintln`、读行 |
 | `std.console` | `os.Stdin/Stdout/Stderr` | `Console`、`ConsoleFile`、标准流、终端检测、清屏 |
 | `std.env` | `os.Args` / `os.Exit` | `args()`、`exit(code)` |
-| `std.error` | 标准错误类型 | `Error impl: error`、`IoError impl: error` |
+| `std.error` | 标准错误类型 | `Error impl: error`、`IoError impl: error`、`FileError impl: error` |
+| `std.fs` | 文件操作 | `File`、`open`、`readFile`、`writeFile`、`exists`；失败抛出 `FileError` |
+| `std.math` | 常用数学函数 | `abs`、`min`、`max`、`sqrt`、`pow`、`sin`、`cos`、`tan`、`floor`、`ceil`、`round`、`PI` |
+| `std.string` | 字符串工具 | `is_blank`、`repeat`、`join`，以及内建方法的模块级封装 |
+| `std.collections` | 集合算法 | `sort`、`reverse`、`find`、`contains` |
+| `std.json` | JSON | `to_json`、`from_json<T>`，按字段 tag `json` 序列化；`json:"-"` 忽略字段 |
 | `internal.syscall` | `syscall` | 按平台转发到 macOS / Linux / Windows |
 | `internal.strconv` | `strconv.Itoa` / `FormatInt` | 整数转十进制字符串 |
 | `internal.bufio` | `bufio.Reader.ReadString` | 缓冲读行 |
