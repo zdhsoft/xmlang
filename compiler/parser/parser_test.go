@@ -998,8 +998,31 @@ struct User {
 	}
 }
 
+func TestParseStructRejectsAccessLabels(t *testing.T) {
+	list := &diag.List{}
+	_ = Parse("test.xmcpp", `struct Point {
+public:
+    f64 x;
+    f64 y;
+};
+`, list)
+	if !list.HasErrors() {
+		t.Fatal("expected parse error for struct access labels")
+	}
+	found := false
+	for _, d := range list.Items {
+		if strings.Contains(d.Message, "cannot use access labels") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("missing access-label diagnostic: %+v", list.Items)
+	}
+}
+
 func TestParseClassMembersAccessControl(t *testing.T) {
-	f := parseSrc(t, `class Counter : Base, Printable, Comparable {
+	f := parseSrc(t, `class Counter : Base impl: Printable, Comparable {
 private:
     i32 value;
 protected:

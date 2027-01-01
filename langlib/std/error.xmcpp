@@ -1,7 +1,7 @@
 // langlib/std/error.xmcpp
 // 标准错误类型。对照 Go：errors.New / os.PathError 这类可打印错误。
 
-export class Error : error {
+export class Error impl: error {
 public:
     Error(string message) : msg(message) {}
 
@@ -13,7 +13,7 @@ private:
     string msg;
 };
 
-export class IoError : error {
+export class IoError impl: error {
 public:
     IoError(i32 c, string message) : c(c), msg(message) {}
 

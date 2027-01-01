@@ -7,7 +7,8 @@
 - 无通用预处理器宏；仅保留编译开关（`#define`/`#const`/`#import`/`#if*`）与编译选项
 - 基础数据结构内建（`string`、`vector`、`map`、`set`、`decimal`、`optional`、`unknown` 等）
 - 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算）
-- `struct` 纯数据；`class` 支持方法/构造/析构/单继承；`interface` 多实现
+- 类型别名是 C++ 风格真别名，不是新类型
+- `struct` 全 public，可有成员方法/构造/模板，方法非虚，不支持派生；`class` 支持方法/构造/析构/单继承，用 `impl:` 实现接口；接口只做编译期实现检查，支持接口类型变量、参数、返回值和字段；`error` 也须 `impl: error`；`class`/`struct` 支持 `init` 初始化块
 - 简化泛型 + 约束；反射、装饰器、字段 tag
 - 纤程并发（Go 调度理念 + Node.js Promise 风格）
 - 直接生成 LLVM IR
@@ -109,7 +110,12 @@ go build -o dist/xmcpp ./compiler/cmd/xmcpp
 # stdout tty=false
 # this goes to stdout
 # this goes to stderr
+
+./dist/xmcpp run examples/sugar/2_1_auto.xmcpp
+./dist/xmcpp run examples/import_demo/main.xmcpp
 ```
+
+全部语法糖示例见 [examples/README.md](examples/README.md)。
 
 ### 6. 交互模式
 
@@ -151,13 +157,14 @@ hi
 | 文档 | 说明 |
 |------|------|
 | [langlib/README.md](langlib/README.md) | 默认库源码与控制台说明 |
-| [docs/language-spec.md](docs/language-spec.md) | 语言规范（v0.2） |
+| [docs/language-spec.md](docs/language-spec.md) | 语言规范（v0.3） |
 | [docs/requirements.md](docs/requirements.md) | 完整需求文档 |
 | [docs/language-overview.md](docs/language-overview.md) | 语言特性概览 |
 | [docs/syntactic-sugar.md](docs/syntactic-sugar.md) | 语法糖说明文档（含示例） |
 | [docs/architecture.md](docs/architecture.md) | 编译器架构设计 |
 | [docs/project-structure.md](docs/project-structure.md) | 工程目录结构 |
 | [docs/implementation-plan.md](docs/implementation-plan.md) | 分阶段实现计划 |
+| [examples/README.md](examples/README.md) | 入门示例与全部语法糖示例 |
 
 ---
 

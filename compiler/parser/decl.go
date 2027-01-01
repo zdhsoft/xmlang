@@ -242,19 +242,37 @@ func (p *Parser) parseClassDecl(kind lexer.Kind, exported bool, decorators []ast
 		cd.TypeParams, _ = p.parseTypeParams()
 	}
 	if p.eat(lexer.TokColon) {
-		// Base list: first class (only for class), all interfaces after.
-		first := true
+		colon := p.toks[p.pos-1]
+		if cd.Kind != "class" {
+			p.errorf(colon.Pos.Line, colon.Pos.Col, "%s %q cannot inherit or implement interfaces", cd.Kind, cd.Name)
+			for !p.at(lexer.TokLBrace) && !p.at(lexer.TokImpl) && !p.at(lexer.TokWhere) && !p.at(lexer.TokEOF) {
+				p.pos++
+			}
+		} else {
+			cd.BaseClass = p.parseTypeRef()
+			if p.eat(lexer.TokComma) {
+				p.errorf(p.tok().Pos.Line, p.tok().Pos.Col, "class supports single inheritance; list interfaces after impl:")
+				for {
+					_ = p.parseTypeRef()
+					if !p.eat(lexer.TokComma) {
+						break
+					}
+				}
+			}
+		}
+	}
+	if p.at(lexer.TokImpl) {
+		implTok := p.tok()
+		p.pos++
+		if cd.Kind != "class" {
+			p.errorf(implTok.Pos.Line, implTok.Pos.Col, "%s %q cannot implement interfaces", cd.Kind, cd.Name)
+		}
+		p.expect(lexer.TokColon)
 		for {
-			if p.at(lexer.TokLBrace) || p.at(lexer.TokEOF) {
+			if p.at(lexer.TokLBrace) || p.at(lexer.TokWhere) || p.at(lexer.TokEOF) {
 				break
 			}
-			tr := p.parseTypeRef()
-			if cd.Kind == "class" && first {
-				cd.BaseClass = tr
-			} else {
-				cd.Interfaces = append(cd.Interfaces, tr)
-			}
-			first = false
+			cd.Interfaces = append(cd.Interfaces, p.parseTypeRef())
 			if !p.eat(lexer.TokComma) {
 				break
 			}
@@ -274,12 +292,43 @@ func (p *Parser) parseClassDecl(kind lexer.Kind, exported bool, decorators []ast
 		}
 		// Access specifier label: `public:` etc.
 		if (p.at(lexer.TokPublic) || p.at(lexer.TokProtected) || p.at(lexer.TokPrivate)) && p.peek(1).Kind == lexer.TokColon {
+			if cd.Kind == "struct" {
+				p.errorf(p.tok().Pos.Line, p.tok().Pos.Col, "struct %q cannot use access labels", cd.Name)
+			}
 			access = p.tok().Lit
+			if cd.Kind == "struct" {
+				access = "public"
+			}
 			p.pos += 2
 			continue
 		}
 		if p.at(lexer.TokRBrace) {
 			break
+		}
+		if p.at(lexer.TokInit) {
+			istart := p.tok()
+			if p.peek(1).Kind != lexer.TokLBrace {
+				p.errorf(istart.Pos.Line, istart.Pos.Col, "init must be an init block: init { ... }")
+				p.pos++
+				for !p.at(lexer.TokLBrace) && !p.at(lexer.TokSemicolon) && !p.at(lexer.TokRBrace) && !p.at(lexer.TokEOF) {
+					p.pos++
+				}
+				if p.at(lexer.TokLBrace) {
+					p.parseBlock()
+				} else {
+					p.eat(lexer.TokSemicolon)
+				}
+				continue
+			}
+			p.pos++
+			if cd.Kind == "interface" {
+				p.errorf(istart.Pos.Line, istart.Pos.Col, "interface %q cannot declare init blocks", cd.Name)
+			}
+			body := p.parseBlock()
+			ib := &ast.InitBlock{Body: body}
+			ib.Range = spanFrom(istart, p.tok().Pos)
+			cd.Inits = append(cd.Inits, ib)
+			continue
 		}
 		memberDecs := p.parseDecorators()
 		if p.at(lexer.TokStatic) && p.peek(1).Kind != lexer.TokLParen && !p.looksLikeStaticMethod() {

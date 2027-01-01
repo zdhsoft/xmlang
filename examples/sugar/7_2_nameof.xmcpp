@@ -1,0 +1,12 @@
+// 7.2 nameof
+const i32 MAX_SIZE = 100;
+const string APP_NAME = "xmcpp";
+
+void main() {
+    string const_name = nameof(MAX_SIZE); // "MAX_SIZE"
+    println(const_name);
+    println(nameof(APP_NAME));
+
+    auto cinfo = reflect(MAX_SIZE);
+    println(cinfo.name());
+}

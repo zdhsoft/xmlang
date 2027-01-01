@@ -13,7 +13,7 @@ const KEYWORDS = new Set([
   'if', 'else', 'while', 'do', 'for', 'switch', 'case', 'default',
   'break', 'continue', 'out', 'return', 'defer', 'try', 'catch', 'finally', 'throw',
   'this', 'super', 'static', 'public', 'protected', 'private',
-  'override', 'virtual', 'final', 'operator', 'where',
+  'override', 'virtual', 'final', 'impl', 'init', 'operator', 'where',
   'async', 'await', 'Promise', 'yield', 'reflect', 'nameof',
 ]);
 

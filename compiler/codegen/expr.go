@@ -19,6 +19,11 @@ import (
 // Reference-typed results own a +1 reference; callers must release them
 // when the value is no longer needed (use dropTmp/dropRef).
 func (g *gen) expr(e ast.Expr) (string, *types.Type) {
+	v, t := g.exprRaw(e)
+	return v, g.subst(t)
+}
+
+func (g *gen) exprRaw(e ast.Expr) (string, *types.Type) {
 	if e == nil {
 		return zeroLL("ptr"), types.Void
 	}
@@ -199,8 +204,8 @@ func (g *gen) emitIdent(x *ast.Ident) (string, *types.Type) {
 				off := g.fieldOffset(sym.Field.Owner, sym.Field)
 				fp := c.temp()
 				c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", recv, ", i64 ", xm.I(off)))
-				// Do not retain implicit-this field values (borrowed); retain if ref to keep RC simple.
-				return g.loadFromAddr(fp, sym.Field.Type), sym.Field.Type
+				ft := g.subst(sym.Field.Type)
+				return g.loadFromAddr(fp, ft), ft
 			}
 		}
 		return "null", g.typeOf(x)
@@ -236,6 +241,13 @@ func (g *gen) emitIdent(x *ast.Ident) (string, *types.Type) {
 		return "null", types.Unknown
 	case checker.SymSuper:
 		return g.thisObj(), sym.Type
+	case checker.SymSpecial:
+		switch sym.SpecialKind {
+		case "__LINE__":
+			return xm.I(sym.SpecialInt), types.I32
+		case "__FUNC__", "__CLASS__", "__FILE__":
+			return g.stringGlobal(sym.SpecialText), types.String
+		}
 	}
 	return "null", g.typeOf(x)
 }
@@ -354,7 +366,7 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 						return sl.ptr, sl.t, false
 					}
 					if sym.Var.Global || sym.Var.Static {
-						return xm.StringCat("@", g.globalSym(sym.Var)), sym.Var.Type, false
+						return xm.StringCat("@", g.globalSym(sym.Var)), g.subst(sym.Var.Type), false
 					}
 				}
 			case checker.SymField:
@@ -369,7 +381,7 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 						off := g.fieldOffset(sym.Field.Owner, sym.Field)
 						fp := c.temp()
 						c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", recv, ", i64 ", xm.I(off)))
-						return fp, sym.Field.Type, false
+						return fp, g.subst(sym.Field.Type), false
 					}
 				}
 			}
@@ -410,7 +422,7 @@ func (g *gen) lvalue(e ast.Expr) (string, *types.Type, bool) {
 				if !isPtr {
 					g.dropRef(obj)
 				}
-				return fp, sym.Field.Type, false
+				return fp, g.subst(sym.Field.Type), false
 			}
 		}
 		// If object itself came from a pointer deref or field of temporary, not assignable.
@@ -871,15 +883,20 @@ func (g *gen) emitCoalesce(x *ast.BinaryExpr) (string, *types.Type) {
 		c.terminated = false
 		data := c.temp()
 		c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", lv, ")"))
+		u := c.temp()
 		if isRefType(resT) {
-			u := c.temp()
 			c.emit(xm.StringCat("  ", u, " = load ptr, ptr ", data))
-			c.emit(xm.StringCat("  store ptr ", u, ", ptr ", slot))
+			// The stored pointer is owned by the optional; take a reference for
+			// the result before the wrapper is released.
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", u, ")"))
 		} else {
-			u := c.temp()
-			c.emit(xm.StringCat("  ", u, " = load ", ltLL, ", ptr ", data))
-			c.emit(xm.StringCat("  store ", ltLL, " ", u, ", ptr ", slot))
+			ltVal := g.llType(resT)
+			if ltVal == "void" {
+				ltVal = "ptr"
+			}
+			c.emit(xm.StringCat("  ", u, " = load ", ltVal, ", ptr ", data))
 		}
+		c.emit(xm.StringCat("  store ", ltLL, " ", u, ", ptr ", slot))
 		c.emit(xm.StringCat("  store i1 true, ptr ", hasSlot))
 		c.emit(xm.StringCat("  br label %", endL))
 		c.emit(xm.StringCat(elseL, ":"))
@@ -1609,6 +1626,215 @@ func (g *gen) toI64(val string, t *types.Type) string {
 	return r
 }
 
+func (g *gen) emptyOptional(dst *types.Type) string {
+	c := g.curFn
+	elem := dst.Elem
+	sz := int64(8)
+	ref := int64(0)
+	if elem != nil {
+		if isRefType(elem) {
+			ref = 1
+		} else if s := typeSize(elem); s > 0 {
+			sz = s
+		}
+	}
+	r := c.temp()
+	c.emit(xm.StringCat("  ", r, " = call ptr @xm_opt_new(i64 ", xm.I(sz), ", i64 ", xm.I(ref), ", ptr null)"))
+	return r
+}
+
+// releaseExplicit emits an unconditional release for an owned reference value.
+func (g *gen) releaseExplicit(val string) {
+	g.dropRef(val)
+}
+
+// loadOptionalElement loads the inner value of an optional reference and returns
+// an owned result. For reference element types (struct/class/string/...) the
+// inline data holds a pointer to the object; it is retained so the caller can
+// safely release the optional wrapper afterwards.
+func (g *gen) loadOptionalElement(opt string, optT *types.Type) (string, *types.Type) {
+	c := g.curFn
+	elem := optT.Elem
+	if elem == nil {
+		elem = types.Unknown
+	}
+	data := c.temp()
+	c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", opt, ")"))
+	lt := g.llType(elem)
+	if lt == "void" {
+		lt = "ptr"
+	}
+	inner := c.temp()
+	c.emit(xm.StringCat("  ", inner, " = load ", lt, ", ptr ", data))
+	if isRefType(elem) {
+		c.emit(xm.StringCat("  call void @xm_retain(ptr ", inner, ")"))
+	}
+	return inner, elem
+}
+
+// unwrapOptionalOwned unpacks an optional receiver into an owned inner value and
+// releases the optional wrapper, keeping reference counts balanced.
+func (g *gen) unwrapOptionalOwned(opt string, optT *types.Type) (string, *types.Type) {
+	inner, elemT := g.loadOptionalElement(opt, optT)
+	g.dropRef(opt)
+	return inner, elemT
+}
+
+// emitOptionalCall lowers `recv?.method(...)` (optional chaining on method calls).
+// It short-circuits when the receiver is nil or an empty optional, and wraps
+// value-type results into optional<T>.
+func (g *gen) emitOptionalCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Type) (string, *types.Type) {
+	c := g.curFn
+	recvExpr := ci.RecvExpr
+	if recvExpr == nil {
+		if me, ok := x.Fun.(*ast.MemberExpr); ok {
+			recvExpr = me.X
+		}
+	}
+	innerResT := ci.Type
+	if innerResT == nil {
+		innerResT = resT
+		if innerResT != nil && innerResT.Kind == types.KindOptional {
+			innerResT = innerResT.Elem
+		}
+	}
+	recv, recvT := g.expr(recvExpr)
+	optionalRecv := recvT != nil && recvT.Kind == types.KindOptional && recvT.Elem != nil
+	// Unwrap optional receiver only when the method is defined on the inner
+	// type. Optional-specific methods (has_value, value_or, ...) keep the
+	// optional receiver as-is.
+	unwrapRecv := optionalRecv && (ci.RecvType == nil || ci.RecvType.Kind != types.KindOptional)
+	inner := recv
+	innerT := recvT
+	var optionalRecvVal string
+	if unwrapRecv {
+		optionalRecvVal = recv
+		elemT := recvT.Elem
+		innerT = elemT
+		has := c.temp()
+		c.emit(xm.StringCat("  ", has, " = call i64 @xm_opt_has(ptr ", recv, ")"))
+		nonNil := c.temp()
+		c.emit(xm.StringCat("  ", nonNil, " = icmp ne i64 ", has, ", 0"))
+		slot := c.temp()
+		innerLL := g.llType(elemT)
+		if innerLL == "void" {
+			innerLL = "ptr"
+		}
+		c.emit(xm.StringCat("  ", slot, " = alloca ", innerLL))
+		c.emit(xm.StringCat("  store ", innerLL, " ", zeroLL(innerLL), ", ptr ", slot))
+		gotL := c.label("opt_got")
+		nilL := c.label("opt_nil")
+		doneL := c.label("opt_done")
+		c.emit(xm.StringCat("  br i1 ", nonNil, ", label %", gotL, ", label %", nilL))
+		c.emit(xm.StringCat(nilL, ":"))
+		c.terminated = false
+		c.emit(xm.StringCat("  br label %", doneL))
+		c.emit(xm.StringCat(gotL, ":"))
+		c.terminated = false
+		data := c.temp()
+		c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", recv, ")"))
+		iv := c.temp()
+		c.emit(xm.StringCat("  ", iv, " = load ", innerLL, ", ptr ", data))
+		if isRefType(elemT) {
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", iv, ")"))
+		}
+		c.emit(xm.StringCat("  store ", innerLL, " ", iv, ", ptr ", slot))
+		c.emit(xm.StringCat("  br label %", doneL))
+		c.emit(xm.StringCat(doneL, ":"))
+		c.terminated = false
+		inner = c.temp()
+		c.emit(xm.StringCat("  ", inner, " = load ", innerLL, ", ptr ", slot))
+		g.releaseExplicit(optionalRecvVal)
+	}
+
+	// Receiver truthiness: optional unwrapped handled above, otherwise null check.
+	var cond string
+	if unwrapRecv {
+		cond = c.temp()
+		c.emit(xm.StringCat("  ", cond, " = icmp ne ptr ", inner, ", null"))
+	} else if optionalRecv {
+		has := c.temp()
+		c.emit(xm.StringCat("  ", has, " = call i64 @xm_opt_has(ptr ", recv, ")"))
+		cond = c.temp()
+		c.emit(xm.StringCat("  ", cond, " = icmp ne i64 ", has, ", 0"))
+	} else if isRefType(recvT) || (recvT != nil && recvT.Kind == types.KindPointer) {
+		cond = c.temp()
+		c.emit(xm.StringCat("  ", cond, " = icmp ne ptr ", recv, ", null"))
+	} else {
+		// Non-reference receiver cannot be nil: no short-circuit needed.
+		return g.dispatchCallInner(x, ci, innerResT)
+	}
+
+	lt := g.llType(resT)
+	if lt == "void" {
+		lt = "ptr"
+	}
+	slot := c.temp()
+	c.emit(xm.StringCat("  ", slot, " = alloca ", lt))
+	c.emit(xm.StringCat("  store ", lt, " ", zeroLL(lt), ", ptr ", slot))
+	nullL := c.label("optcall_null")
+	okL := c.label("optcall_ok")
+	endL := c.label("optcall_end")
+	c.emit(xm.StringCat("  br i1 ", cond, ", label %", okL, ", label %", nullL))
+	c.emit(xm.StringCat(nullL, ":"))
+	c.terminated = false
+	if resT != nil && resT.Kind == types.KindOptional && resT.Elem != nil {
+		eo := g.emptyOptional(resT)
+		c.emit(xm.StringCat("  store ptr ", eo, ", ptr ", slot))
+	} else {
+		c.emit(xm.StringCat("  store ", lt, " ", zeroLL(lt), ", ptr ", slot))
+	}
+	if !optionalRecv && !unwrapRecv && (isRefType(recvT) || (recvT != nil && recvT.Kind == types.KindPointer)) {
+		if recvT.Kind != types.KindPointer && recvT.Kind != types.KindOptional {
+			g.releaseExplicit(recv)
+		}
+	}
+	c.emit(xm.StringCat("  br label %", endL))
+	c.emit(xm.StringCat(okL, ":"))
+	c.terminated = false
+	g.chainSet = true
+	g.chainRecv = inner
+	g.chainRecvT = innerT
+	val, vt := g.dispatchCallInner(x, ci, innerResT)
+	g.chainSet = false
+	if resT != nil && resT.Kind == types.KindOptional && resT.Elem != nil {
+		if vt == nil || vt.Kind != types.KindOptional {
+			if vt == nil {
+				vt = innerResT
+			}
+			val = g.wrapOptional(val, vt, resT)
+		}
+		c.emit(xm.StringCat("  store ptr ", val, ", ptr ", slot))
+	} else if lt == "void" {
+		c.emit(xm.StringCat("  store ptr null, ptr ", slot))
+	} else {
+		c.emit(xm.StringCat("  store ", lt, " ", val, ", ptr ", slot))
+	}
+	c.emit(xm.StringCat("  br label %", endL))
+	c.emit(xm.StringCat(endL, ":"))
+	c.terminated = false
+	r := c.temp()
+	c.emit(xm.StringCat("  ", r, " = load ", lt, ", ptr ", slot))
+	return r, resT
+}
+
+// dispatchCallInner invokes the method/builtin call implementation without the
+// optional-chain wrapper (used for the non-null branch of emitOptionalCall).
+func (g *gen) dispatchCallInner(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Type) (string, *types.Type) {
+	switch ci.Kind {
+	case checker.CallMethod:
+		return g.emitMethodCall(x, ci, resT)
+	case checker.CallBuiltin:
+		if strings.HasPrefix(ci.Builtin, "method:") {
+			return g.emitBuiltinMethod(x, ci, strings.TrimPrefix(ci.Builtin, "method:"), resT)
+		}
+		return g.emitBuiltinCall(x, ci, resT)
+	case checker.CallFuncValue:
+		return g.emitFuncValueCall(x, ci, resT)
+	}
+	return g.emitCall(x)
+}
+
 func (g *gen) wrapOptional(val string, src, dst *types.Type) string {
 	c := g.curFn
 	elem := dst.Elem
@@ -1965,14 +2191,56 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 				}
 				obj, ot := g.expr(x.X)
 				isPtr := ot != nil && ot.Kind == types.KindPointer
-				if ot != nil && ot.Kind == types.KindOptional && ot.Elem != nil {
-					data := c.temp()
-					c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", obj, ")"))
-					inner := c.temp()
-					c.emit(xm.StringCat("  ", inner, " = load ptr, ptr ", data))
-					g.dropRef(obj)
-					obj = inner
-					ot = ot.Elem
+				recvOptional := ot != nil && ot.Kind == types.KindOptional && ot.Elem != nil
+				if recvOptional {
+					elemT := ot.Elem
+					if x.Optional {
+						// Optional receiver in a `?.` chain: verify it has a value
+						// before unpacking (xm_opt_data fatals on an empty optional).
+						// If empty, obj becomes null and the ?. branch below yields an
+						// empty result without dereferencing.
+						has := c.temp()
+						c.emit(xm.StringCat("  ", has, " = call i64 @xm_opt_has(ptr ", obj, ")"))
+						nonNil := c.temp()
+						c.emit(xm.StringCat("  ", nonNil, " = icmp ne i64 ", has, ", 0"))
+						objSlot := c.temp()
+						c.emit(xm.StringCat("  ", objSlot, " = alloca ptr"))
+						c.emit(xm.StringCat("  store ptr null, ptr ", objSlot))
+						gotL := c.label("opt_got")
+						nilL := c.label("opt_nil")
+						doneL := c.label("opt_done")
+						c.emit(xm.StringCat("  br i1 ", nonNil, ", label %", gotL, ", label %", nilL))
+						c.emit(xm.StringCat(nilL, ":"))
+						c.terminated = false
+						c.emit(xm.StringCat("  br label %", doneL))
+						c.emit(xm.StringCat(gotL, ":"))
+						c.terminated = false
+						data := c.temp()
+						c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", obj, ")"))
+						inner := c.temp()
+						// For reference element types (struct/class/string), the inline
+						// data slot stores the object pointer; retain it so releasing the
+						// optional wrapper (done below) does not free the inner object.
+						c.emit(xm.StringCat("  ", inner, " = load ptr, ptr ", data))
+						if isRefType(elemT) {
+							c.emit(xm.StringCat("  call void @xm_retain(ptr ", inner, ")"))
+						}
+						c.emit(xm.StringCat("  store ptr ", inner, ", ptr ", objSlot))
+						c.emit(xm.StringCat("  br label %", doneL))
+						c.emit(xm.StringCat(doneL, ":"))
+						c.terminated = false
+						obj = c.temp()
+						c.emit(xm.StringCat("  ", obj, " = load ptr, ptr ", objSlot))
+						ot = elemT
+						isPtr = false
+						// `obj` is owned (retained above) and released after use below.
+					} else {
+						inner, eT := g.loadOptionalElement(obj, elemT)
+						g.dropRef(obj)
+						obj = inner
+						ot = eT
+						isPtr = false
+					}
 				}
 				if x.Optional {
 					// ?. chain: obj may be null -> return null.
@@ -2001,7 +2269,15 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 					off := g.fieldOffset(td, sym.Field)
 					fp := c.temp()
 					c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
-					vv := g.loadFromAddr(fp, sym.Field.Type)
+					ft := g.subst(sym.Field.Type)
+					vv := g.loadFromAddr(fp, ft)
+					if resT != nil && resT.Kind == types.KindOptional && resT.Elem != nil {
+						inner := vv
+						vv = g.wrapOptional(inner, ft, resT)
+						if isRefType(ft) {
+							g.dropTmp(inner, ft)
+						}
+					}
 					c.emit(xm.StringCat("  store ", lt, " ", vv, ", ptr ", slot))
 					c.emit(xm.StringCat("  br label %", endL))
 					c.emit(xm.StringCat(endL, ":"))
@@ -2020,11 +2296,12 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 				off := g.fieldOffset(td, sym.Field)
 				fp := c.temp()
 				c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
-				v := g.loadFromAddr(fp, sym.Field.Type)
+				ft := g.subst(sym.Field.Type)
+				v := g.loadFromAddr(fp, ft)
 				if !isPtr {
 					g.dropRef(obj)
 				}
-				return v, sym.Field.Type
+				return v, ft
 			}
 		case checker.SymFunc, checker.SymMethod:
 			// Method value reference.
@@ -2084,13 +2361,9 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 	if x.X != nil {
 		obj, ot := g.expr(x.X)
 		if ot != nil && ot.Kind == types.KindOptional && ot.Elem != nil {
-			data := c.temp()
-			c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", obj, ")"))
-			inner := c.temp()
-			c.emit(xm.StringCat("  ", inner, " = load ptr, ptr ", data))
-			g.dropRef(obj)
+			inner, eT := g.unwrapOptionalOwned(obj, ot)
 			obj = inner
-			ot = ot.Elem
+			ot = eT
 		}
 		if td := typeDefOfType(ot); td != nil {
 			off := g.fieldOffsetByName(td, x.Name)
@@ -2524,7 +2797,7 @@ func (g *gen) emitStructLiteralHint(x *ast.InitListExpr, td *checker.TypeDef) (s
 		// Class literal: invoke the matching constructor if one exists.
 		if fn := g.findDefaultCtor(td, len(x.Elems)); fn != nil {
 			obj := c.temp()
-			c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+			c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 			parts := []string{"ptr " + obj}
 			var drops []*types.Type
 			var dropVals []string
@@ -2561,7 +2834,7 @@ func (g *gen) emitStructLiteralHint(x *ast.InitListExpr, td *checker.TypeDef) (s
 		}
 	}
 	obj := c.temp()
-	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 	// Default field initializers run first; positional values overwrite them.
 	g.emitFieldDefaults(td, obj)
 	for i, el := range x.Elems {
@@ -2581,6 +2854,7 @@ func (g *gen) emitStructLiteralHint(x *ast.InitListExpr, td *checker.TypeDef) (s
 			c.emit(xm.StringCat("  call void @xm_release(ptr ", v, ")"))
 		}
 	}
+	g.emitInitBlocks(td, obj)
 	return obj, td.Sem
 }
 
@@ -2762,6 +3036,9 @@ func (g *gen) emitCall(x *ast.CallExpr) (string, *types.Type) {
 		// Fallback: call function value.
 		callee, ct := g.expr(x.Fun)
 		return g.callClosure(callee, ct, x, resT, 0)
+	}
+	if ci.OptionalChain {
+		return g.emitOptionalCall(x, ci, resT)
 	}
 	switch ci.Kind {
 	case checker.CallMethod:
@@ -2951,7 +3228,11 @@ func (g *gen) emitMethodCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.
 	}
 	var recv string
 	var recvT *types.Type
-	if ci.RecvExpr != nil {
+	if g.chainSet {
+		recv = g.chainRecv
+		recvT = g.chainRecvT
+		g.chainSet = false
+	} else if ci.RecvExpr != nil {
 		recv, recvT = g.expr(ci.RecvExpr)
 	} else if ci.RecvType != nil {
 		// Implicit this call.
@@ -2963,13 +3244,9 @@ func (g *gen) emitMethodCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.
 	if recvT != nil && recvT.Kind == types.KindOptional && recvT.Elem != nil && m != nil && m.Receiver == nil {
 		// optional builtin
 	} else if recvT != nil && recvT.Kind == types.KindOptional && recvT.Elem != nil {
-		data := g.curFn.temp()
-		g.curFn.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", recv, ")"))
-		inner := g.curFn.temp()
-		g.curFn.emit(xm.StringCat("  ", inner, " = load ptr, ptr ", data))
-		g.dropRef(recv)
+		inner, eT := g.unwrapOptionalOwned(recv, recvT)
 		recv = inner
-		recvT = recvT.Elem
+		recvT = eT
 	}
 	if recvT != nil && recvT.Kind == types.KindPointer && recvT.Elem != nil {
 		recvT = recvT.Elem
@@ -3085,7 +3362,11 @@ func (g *gen) callMethodDirect(m *checker.FuncInfo, args []string, resT *types.T
 	}
 	retLL := "void"
 	if rt != nil {
-		retLL = g.llType(rt)
+		if rt.Kind != types.KindUnknown {
+			retLL = g.llType(rt)
+		} else if m.Result != nil {
+			retLL = g.llType(m.Result)
+		}
 	}
 	argTypes := g.funcArgTypes(m)
 	typed := make([]string, 0, len(args))
@@ -3112,7 +3393,7 @@ func (g *gen) callMethodDirect(m *checker.FuncInfo, args []string, resT *types.T
 		c.emit(xm.StringCat(okL, ":"))
 		c.terminated = false
 		if retLL == "void" {
-			c.emit(xm.StringCat("  call void ", fnPtrSig(m, retLL), " ", mid, "(", strings.Join(typed, ", "), ")"))
+			c.emit(xm.StringCat("  call void ", mid, "(", strings.Join(typed, ", "), ")"))
 			return ""
 		}
 		r := c.temp()
@@ -3269,9 +3550,12 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 	}
 	if td.Kind == "struct" || (ci.Func == nil && td.Kind == "class") {
 		if td.Kind == "struct" {
+			if ci.Func != nil {
+				return g.emitCtorInvoke(x, ci.Func, td, ci, resT)
+			}
 			// Struct call: positional fields.
 			obj := c.temp()
-			c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+			c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 			g.emitFieldDefaults(td, obj)
 			for i, a := range x.Args {
 				if i >= len(td.AllFields) {
@@ -3292,6 +3576,7 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 					c.emit(xm.StringCat("  store ", ft, " ", v, ", ptr ", fp))
 				}
 			}
+			g.emitInitBlocks(td, obj)
 			return obj, td.Sem
 		}
 		// Class with no explicit constructors.
@@ -3299,7 +3584,7 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 			if len(x.Args) > 0 {
 				// aggregate-like init
 				obj := c.temp()
-				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 				g.emitFieldDefaults(td, obj)
 				for i, a := range x.Args {
 					if i >= len(td.AllFields) {
@@ -3320,6 +3605,7 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 						c.emit(xm.StringCat("  store ", ft, " ", v, ", ptr ", fp))
 					}
 				}
+				g.emitInitBlocks(td, obj)
 				return obj, td.Sem
 			}
 			return g.emitImplicitCtorCall(td, x, nil, nil, resT)
@@ -3335,11 +3621,12 @@ func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checke
 	// Allocate the object here, then invoke constructor body with `this`.
 	c := g.curFn
 	obj := c.temp()
-	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 	// If ctor body is nil (implicit), run field initializers inline.
 	if ctor == nil || ctor.Decl == nil || ctor.Decl.Body == nil {
 		// Handle implicit ctor: initialize fields from ctor signature defaults if any.
 		g.emitFieldDefaults(td, obj)
+		g.emitInitBlocks(td, obj)
 		return obj, td.Sem
 	}
 	// Braced construction `Type{...}` stores its arguments in x.Init.Elems.
@@ -3391,8 +3678,9 @@ func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checke
 func (g *gen) emitImplicitCtorCall(td *checker.TypeDef, x *ast.CallExpr, _ any, _ any, resT *types.Type) (string, *types.Type) {
 	c := g.curFn
 	obj := c.temp()
-	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 	g.emitFieldDefaults(td, obj)
+	g.emitInitBlocks(td, obj)
 	return obj, td.Sem
 }
 
@@ -3713,19 +4001,23 @@ func (g *gen) printValue(val string, t *types.Type, toErr int64) {
 
 func (g *gen) emitBuiltinMethod(x *ast.CallExpr, ci *checker.CallInfo, name string, resT *types.Type) (string, *types.Type) {
 	c := g.curFn
-	recv, rt := g.expr(ci.RecvExpr)
+	var recv string
+	var rt *types.Type
+	if g.chainSet {
+		recv = g.chainRecv
+		rt = g.chainRecvT
+		g.chainSet = false
+	} else {
+		recv, rt = g.expr(ci.RecvExpr)
+	}
 	if rt != nil && rt.Kind == types.KindPointer && rt.Elem != nil {
 		rt = rt.Elem
 	}
 	// Optional unwrap on access for non-optional methods.
 	if rt != nil && rt.Kind == types.KindOptional && name != "has_value" && name != "is_some" && name != "value" && name != "unwrap" && name != "value_or" && name != "clone" {
-		data := c.temp()
-		c.emit(xm.StringCat("  ", data, " = call ptr @xm_opt_data(ptr ", recv, ")"))
-		inner := c.temp()
-		c.emit(xm.StringCat("  ", inner, " = load ptr, ptr ", data))
-		g.dropRef(recv)
+		inner, eT := g.unwrapOptionalOwned(recv, rt)
 		recv = inner
-		rt = rt.Elem
+		rt = eT
 	}
 	switch rt.Kind {
 	case types.KindString:
@@ -4777,7 +5069,7 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 				args = append(args, "")
 				_ = args
 				obj := c.temp()
-				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 				var cargs []string
 				cargs = append(cargs, xm.StringCat("ptr ", obj))
 				var dropVals []string

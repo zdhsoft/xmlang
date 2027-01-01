@@ -5,7 +5,7 @@
 > - 文档中的语言名为 **xmcpp**，项目/仓库名为 **xmlang**，两者指同一门语言。
 > - 每个语法糖均给出：**语法形式**、**等价写法或展开说明**、**示例**、**规则与注意点**。
 > - “等价写法”用于帮助理解语义，部分语法糖（如 `?.`、`??`、`..`、`out`）由编译器直接支持，不要求手写展开后完全一致。
-> - 示例按文档语法编写；当前仓库尚未包含编译器实现，示例用于说明语言设计。
+> - 示例按 `language-spec.md` 编写，用于说明语言设计；编译器实现进度见 `implementation-plan.md`。
 
 ---
 
@@ -19,6 +19,7 @@
 | 2.4 | 初始化列表 | `T v{...};` | 直接用花括号构造聚合或容器 |
 | 2.5 | 条件声明 | `if (auto n = expr)` | 声明变量并同时判断其真值 |
 | 2.6 | 空值判断简写 | `if (x)` / `if (!x)` | `if (x != nil)` / `if (x == nil)` |
+| 2.7 | 类型别名 | `type UserId = i64;` | C++ 真别名，与底层类型完全等同 |
 | 3.1 | 位置解构 | `auto [a, b] = expr;` | 按位置拆出容器元素或结构体字段 |
 | 3.2 | 对象解构 | `auto {name, age} = obj;` | 按字段名拆出对象字段 |
 | 3.3 | 多返回值 | `[T1, T2] f(...)` + `auto [a, b] = f(...)` | 用元组式返回值一次返回多个结果 |
@@ -44,7 +45,9 @@
 | 5.7 | 异步语法 | `async` / `await` / `Promise<T>` | 纤程并发，调用 async 函数返回 Promise |
 | 6.1 | 可变参数 | `f(...args)` | 把多余实参收集为 `vector` |
 | 6.2 | 函数重载 | 同名不同参数类型 | 按实参类型选择函数 |
-| 6.3 | 默认虚函数 | 成员函数省略 `virtual`，`override` 可选 | 通过基类引用动态派发 |
+| 6.3 | 默认虚函数 | `class` 成员函数省略 `virtual`，`override` 可选 | 通过基类引用动态派发；`struct` 方法非虚 |
+| 6.4 | 接口实现 | `class A : Base impl: I1, I2` | `:` 只用于单继承，接口写在 `impl:` 后 |
+| 6.5 | `init` 初始化块 | `init { ... }` | 在构造函数体之前执行 |
 | 7.1 | 枚举名称 | `c.name()` / `Color.name()` | 获取枚举成员名/类型名 |
 | 7.2 | `nameof` | `nameof(MAX_SIZE)` | 获取常量标识符名称字符串 |
 | 7.3 | 字段 tag | `` `json:"name"` `` | 附加在字段上的编译期元数据 |
@@ -201,7 +204,8 @@ void main() {
 **规则**
 
 - 用花括号直接给出聚合类型或容器的初值。
-- `struct` 的初始化列表按字段声明顺序对应字段。
+- 未声明构造函数的 `struct`，初始化列表按字段声明顺序对应字段。
+- 已声明构造函数的 `struct`，`Point{args}` 调用匹配的构造函数，不再按字段顺序做聚合初始化。
 - `map` 使用键值对列表 `{{k1, v1}, {k2, v2}}` 初始化。
 - 可省略 `=`（`Point p{...}`）或保留 `=`（`array<i32, 4> a = {...}`）。
 - 参考：`requirements.md` §19.9；`language-spec.md` §5.2、§8.1。
@@ -274,6 +278,47 @@ void check(string user, error err) {
 - `if (x)` 等价于 `if (x != nil)`；`if (!x)` 等价于 `if (x == nil)`。
 - 仅适用于可以为 `nil` 的引用类型；值类型（`i32`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
 - 参考：`requirements.md` §19.8；`language-spec.md` §6.2、§4.8。
+
+---
+
+### 2.7 类型别名（真别名）
+
+**语法**
+
+```xmcpp
+type UserId = i64;
+export type Name = string;
+type PointList = vector<Point>;
+```
+
+**示例**
+
+```xmcpp
+type UserId = i64;
+type Id = UserId;
+
+void take(i64 id) {
+    println(id);
+}
+
+void main() {
+    UserId a = 42;
+    i64 b = a;                        // 同一类型，可直接赋值
+    Id c = b;
+    take(a);                          // 重载决议把 UserId 视为 i64
+    println(a + 1);
+}
+```
+
+**规则**
+
+- 语义与 C++ `using` / `typedef` 相同：别名是底层类型的另一个名字。
+- 别名**不是**新类型。Go 的 `type UserId i64` 会得到独立类型；xmcpp 不会。
+- 别名不能新增方法、构造函数或运算符。
+- 可为内建类型、容器、`struct`、`class`、`interface`、`enum`、指针及其他别名起别名。
+- 别名循环是编译错误。
+- 泛型类型别名当前不支持。
+- 来源：`language-spec.md` §2.6；`requirements.md` §3.0。
 
 ---
 
@@ -1318,7 +1363,7 @@ void main() {
 - 异常是引用计数的堆对象。
 - 未捕获的异常会终止当前纤程（若在 `main` 中则终止程序）。
 - 抛出异常时 `defer` 仍会执行。
-- 内建 `error` 接口包含 `code()` 和 `message()`；实现这两个方法的类型都可以作为 `error` 使用，适合表示可恢复错误。
+- 内建 `error` 接口包含 `code()` 和 `message()`；类须写 `impl: error`（或继承已实现该接口的基类）并提供匹配方法，才能作为 `error` 使用。
 - 来源：`language-spec.md` §10；`requirements.md` §10。
 
 ---
@@ -1478,6 +1523,9 @@ void main() {
 class 中定义成员函数时：
 - 默认就是虚函数，virtual 可省略
 - 派生类重写时 override 可省略（推荐写出）
+
+struct 中定义成员函数时：
+- 不是虚函数，禁止 virtual / override / final
 ```
 
 **示例**
@@ -1486,7 +1534,7 @@ class 中定义成员函数时：
 class Shape {
 public:
     Shape() {}
-    f64 area() {                      // virtual 可省略，所有成员函数默认虚
+    f64 area() {                      // virtual 可省略，class 成员函数默认虚
         return 0.0;
     }
 };
@@ -1503,19 +1551,154 @@ private:
     f64 r;
 };
 
+struct Point {
+    f64 x;
+    f64 y;
+
+    f64 length_sq() const {           // 非虚，静态派发
+        return x * x + y * y;
+    }
+};
+
 void main() {
     Shape s = Circle{2.0};            // 实际持有 Circle 引用
     println(s.area());                // 调用 Circle::area
+
+    auto p = Point{3.0, 4.0};
+    println(p.length_sq());           // 25
 }
 ```
 
 **规则**
 
-- `struct` 只能包含数据成员，不能定义成员函数；成员函数与虚派发只能用于 `class`。
+- `struct` 可以定义成员函数，但全部 `public`，且不是虚函数；`struct` 不支持派生。
 - xmcpp 中所有 `class` 成员函数默认都是虚函数，不需要写 `virtual`。
 - `override` 是可选关键字，但建议写出以增强可读性。
-- 通过基类引用调用时使用动态派发。
-- 来源：`language-spec.md` §8.4。
+- 通过基类引用调用 `class` 方法时使用动态派发。
+- 来源：`language-spec.md` §8.1、§8.4。
+
+---
+
+### 6.4 用 `impl:` 实现接口
+
+**语法**
+
+```xmcpp
+class Circle impl: Drawable, Printable { ... }
+class a : parentClass impl: IColor, ICapture { ... }
+```
+
+**示例**
+
+```xmcpp
+interface Drawable {
+    void draw();
+};
+
+interface Printable {
+    string to_string();
+};
+
+class Shape {
+public:
+    virtual f64 area() const { return 0.0; }
+};
+
+class Circle : Shape impl: Drawable, Printable {
+public:
+    Circle(f64 r) : Shape(), r(r) {}
+
+    void draw() override { println("circle"); }
+    f64 area() const override { return 3.14159 * r * r; }
+    string to_string() override { return "circle"; }
+
+private:
+    f64 r;
+};
+
+void render(Drawable d) {             // 接口类型作参数
+    d.draw();
+}
+
+void main() {
+    Drawable d = Circle{2.0};         // 接口类型作变量
+    render(d);
+}
+```
+
+**规则**
+
+- 接口的作用是让编译器检查实现方是否实现了接口声明的全部方法。
+- 接口只声明方法签名，没有方法体或默认实现；接口声明本身不生成方法实现。
+- 支持接口类型的变量、参数、返回值和字段。
+- 通过接口类型调用方法时，执行具体类上的对应方法。
+- 类保持单继承：`:` 后面只能是一个基类。
+- 接口必须写在 `impl:` 后面，可一次实现多个接口。
+- 派生类自动继承基类已经实现的接口；再次列出允许，但不是必须。
+- 方法匹配要比对方法名、参数类型及顺序、返回类型和 `const`。
+- 仅实现接口、不继承类时，省略 `:`，直接写 `class Circle impl: Drawable, Printable`。
+- `class Circle : Drawable` 这种把接口写在 `:` 后的旧写法是编译错误。
+- `struct` 不能使用 `impl:`。
+- 作为 `error` 使用时，必须 `impl: error`，不能只靠提供 `code()` / `message()`。
+- 来源：`language-spec.md` §8.5；`requirements.md` §6。
+
+---
+
+### 6.5 `init` 初始化块
+
+**语法**
+
+```xmcpp
+class Counter {
+    init { ... }
+};
+
+struct Point {
+    init { ... }
+};
+```
+
+**示例**
+
+```xmcpp
+class Counter {
+public:
+    i32 value = 0;
+
+    init {
+        if (value < 0) {
+            value = 0;
+        }
+    }
+
+    Counter(i32 v) : value(v) {}
+};
+
+struct Point {
+    f64 x;
+    f64 y;
+
+    init {
+        // 聚合初始化给字段赋值后执行
+    }
+};
+
+void main() {
+    auto c = Counter{-3};             // init 把负值纠正为 0
+    auto p = Point{1.0, 2.0};         // 先写入 x/y，再执行 init
+    println(c.value);
+    println(p.x);
+}
+```
+
+**规则**
+
+- `class` 与 `struct` 都可以声明 `init`。
+- 执行顺序：基类构造完成（若有）→ 初始化列表/字段默认值 → `init` 块 → 构造函数体。
+- 多个 `init` 按声明顺序执行。
+- `init` 无参数、不可重载、不可显式调用。
+- 每个构造函数（含隐式默认构造）以及无构造函数的 `struct` 聚合初始化都会执行 `init`。
+- 来源：`language-spec.md` §8.6；`requirements.md` §6。
 
 ---
 
@@ -2086,7 +2269,7 @@ void main() {
 import std.io;
 import { add, sub } from math;
 
-class FileError : error {
+class FileError impl: error {
 public:
     i32 err_code;
     string msg;
@@ -2162,7 +2345,8 @@ void main() {
 | 特性 | 说明 | 参考 |
 |------|------|------|
 | 模块系统 | `import` / `export` 参考 Node.js；每个源文件是一个模块，不需要 `module` 声明 | `language-spec.md` §3 |
-| `struct` / `class` / `interface` | `struct` 纯数据；`class` 成员函数/访问控制/单继承；`interface` 多接口实现 | `language-spec.md` §8；`requirements.md` §6 |
+| 类型别名 | `type UserId = i64;`，C++ 真别名，与底层类型等同 | `language-spec.md` §2.6；`requirements.md` §3.0 |
+| `struct` / `class` / `interface` | `struct` 全 public、可有非虚方法/模板、不支持派生；`class` 成员函数/访问控制/单继承；接口用 `impl:` 实现，编译器按完整签名检查方法，接口类型可用于变量、参数、返回值和字段；二者均可声明 `init` | `language-spec.md` §8；`requirements.md` §6 |
 | 泛型与约束 | `T max<T>(T a, T b) where T: Comparable`，单态化生成代码 | `language-spec.md` §9；`requirements.md` §8 |
 | `switch` | 支持整数和枚举分支 | `language-spec.md` §6.5；`requirements.md` §7 |
 | `error` 接口 | 内建错误接口，包含 `code()` 与 `message()` | `language-spec.md` §10；`requirements.md` §10 |

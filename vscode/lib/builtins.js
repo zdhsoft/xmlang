@@ -35,9 +35,9 @@ const KEYWORDS = [
   { label: 'export', detail: '导出声明', documentation: '将函数、类、结构体、接口、枚举、类型别名或常量导出给其他模块。' },
   { label: 'as', detail: '别名 / 类型断言辅助', documentation: '用于 `import ... as alias;` 与 `import { name as alias } from ...;`。' },
   { label: 'from', detail: '选择性导入来源', documentation: '`import { add, sub } from math;` 中指定模块。' },
-  { label: 'struct', detail: '纯数据结构', documentation: 'struct 只有数据成员，全部 public，使用聚合初始化 `Point{1.0, 2.0}`，不支持方法和继承。' },
-  { label: 'class', detail: '类', documentation: 'class 包含数据成员和成员函数，默认 private，支持构造函数、析构函数、单继承和接口实现。' },
-  { label: 'interface', detail: '接口', documentation: '接口只声明方法，没有数据成员和构造函数；类可以实现多个接口。' },
+  { label: 'struct', detail: '结构体', documentation: 'struct 的数据成员和方法全部 public，可有构造函数、init 和模板；方法非虚，不支持派生、析构和 `impl:`。未声明构造函数时使用聚合初始化 `Point{1.0, 2.0}`。' },
+  { label: 'class', detail: '类', documentation: 'class 包含数据成员和成员函数，默认 private，支持构造函数、析构函数、init、单继承；接口用 `impl:` 实现，例如 `class Circle impl: Drawable`。' },
+  { label: 'interface', detail: '接口', documentation: '接口只声明方法签名，供编译器检查实现方是否提供匹配方法；类用 `impl:` 实现接口，接口类型可用于变量、参数、返回值和字段。' },
   { label: 'enum', detail: '枚举', documentation: '枚举成员是编译期常量，默认底层类型 i32，可用 `Color.Red` 访问。' },
   { label: 'type', detail: '类型别名', documentation: '`type UserId = i64;` 为已有类型定义别名。' },
   { label: 'const', detail: '常量', documentation: '语言级常量，必须在声明时初始化且不可修改；例如 `const i32 N = 10;`。' },
@@ -50,6 +50,8 @@ const KEYWORDS = [
   { label: 'override', detail: '重写基类方法', documentation: '成员函数默认是虚函数，override 可选但推荐写出。' },
   { label: 'virtual', detail: '虚函数标记', documentation: '成员函数默认即虚函数，可省略 virtual。' },
   { label: 'final', detail: '禁止继承 / 重写', documentation: '标记在类上禁止被继承，标记在方法上禁止被派生类重写。' },
+  { label: 'impl', detail: '实现接口', documentation: '类用 `impl:` 列出要实现的接口，例如 `class Circle impl: Drawable, Printable` 或 `class a : Base impl: IColor`。' },
+  { label: 'init', detail: '初始化块', documentation: '`init { ... }` 在字段初始化之后、构造函数体之前执行；class 和 struct 都可声明。' },
   { label: 'operator', detail: '运算符重载', documentation: '定义运算符重载方法，例如 `Vec2 operator+(Vec2 other) { ... }`。' },
   { label: 'where', detail: '泛型约束子句', documentation: '例如 `T max<T>(T a, T b) where T: Comparable { ... }`。' },
   { label: 'extern', detail: '外部声明', documentation: '声明由外部提供的函数或符号。' },
@@ -108,7 +110,7 @@ const TYPE_ITEMS = [
   { label: 'optional', detail: '可选值 optional<T>', documentation: '持有 T 或为空，支持 `has_value()`、`value()`、`value_or(default)`、`??`，条件中为真当且仅当有值。', snippet: 'optional<${1:i32}> ${2:opt} = nil;' },
   { label: 'unknown', detail: '动态类型', documentation: '可持有任意值，通过 `x.is<T>()` 和 `x.as<T>()` 安全使用。' },
   { label: 'Promise', detail: '异步结果 Promise<T>', documentation: '异步函数返回 `Promise<T>`，支持 `await`、`.then()`、`.catch()` 和 `Promise<T>.resolve/reject`、`Promise.all()`。', snippet: 'Promise<${1:void}>' },
-  { label: 'error', detail: '内建错误接口', documentation: '内建接口，要求实现 `i32 code()` 与 `string message()`；`Error("message")` 是标准错误构造。' },
+  { label: 'error', detail: '内建错误接口', documentation: '内建接口，要求 `impl: error` 并实现匹配的 `i32 code()` 与 `string message()`；`Error("message")` 是标准错误构造。' },
 ];
 
 const CONSTRAINTS = [
@@ -410,7 +412,7 @@ const STD_MODULES = {
     documentation: '实现内建 error 接口的标准错误类。',
     exports: [
       {
-        name: 'Error', kind: K.CLASS, signature: 'class Error : error', detail: '标准错误类型',
+        name: 'Error', kind: K.CLASS, signature: 'class Error impl: error', detail: '标准错误类型',
         documentation: '标准错误类型，实现 error 接口。构造：`Error("message")`。',
         constructors: [{ name: 'Error', kind: K.CONSTRUCTOR, signature: 'Error(string message)', documentation: '创建带消息的错误。', params: [{ name: 'message', type: 'string' }] }],
         members: [
@@ -420,7 +422,7 @@ const STD_MODULES = {
         ],
       },
       {
-        name: 'IoError', kind: K.CLASS, signature: 'class IoError : error', detail: 'I/O 错误类型',
+        name: 'IoError', kind: K.CLASS, signature: 'class IoError impl: error', detail: 'I/O 错误类型',
         documentation: '输入输出错误，带错误码与消息。构造：`IoError(code, "message")`。',
         constructors: [{ name: 'IoError', kind: K.CONSTRUCTOR, signature: 'IoError(i32 code, string message)', documentation: '按错误码与消息创建 I/O 错误。', params: [{ name: 'code', type: 'i32' }, { name: 'message', type: 'string' }] }],
         members: [

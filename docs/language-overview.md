@@ -1,6 +1,6 @@
 # xmcpp 语言特性概览
 
-> 详细规范见 `language-spec.md`（v0.2），完整需求见 `requirements.md`，语法糖见 `syntactic-sugar.md`。
+> 详细规范见 `language-spec.md`（v0.3），完整需求见 `requirements.md`，语法糖见 `syntactic-sugar.md`。
 
 ## 核心设计
 
@@ -11,7 +11,7 @@
 | 无通用宏 | 仅保留 `#define` / `#const` / `#import` / `#if*` 编译开关，不做文本替换 |
 | 内建类型 | `string`、`vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown`、`error` 等 |
 | 内存模型 | 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算） |
-| 面向对象 | `struct` 纯数据；`class` 支持方法、单继承；`interface` 多实现 |
+| 面向对象 | `struct` 全 public、可有方法/模板、方法非虚、不支持派生；`class` 支持方法、单继承，用 `impl:` 实现接口；接口供编译器检查实现，并可作为变量、参数、返回值和字段类型 |
 | 泛型 | 简化泛型 + 约束，单态化，无 SFINAE |
 | 并发 | 纤程 + `Promise` / `async` / `await`，工作线程数 = CPU 核心数 |
 | 错误处理 | 内建 `error` 接口；`try`/`catch`/`finally`/`throw`；多返回值 `[T, error]`；`optional<T>` |
@@ -70,26 +70,51 @@ void main() {
 ## 类与结构体
 
 ```xmcpp
+type UserId = i64;                    // 真别名，与 i64 是同一类型
+
 struct Point {
     f64 x;
     f64 y;
+
+    init {}
+    f64 length_sq() const { return x * x + y * y; }
 };
 
 class Counter {
 public:
+    init {}
     Counter(i32 v) : value(v) {}
     i32 get() const { return value; }
     void add(i32 n) { value += n; }
 private:
     i32 value;
 };
+
+interface Printable {
+    string to_string();
+};
+
+class ColoredCounter : Counter impl: Printable {
+public:
+    ColoredCounter(i32 v) : Counter(v) {}
+    string to_string() override { return "counter"; }
+};
+
+class NamedCounter : ColoredCounter {   // 继承基类已实现的 Printable
+public:
+    NamedCounter(i32 v) : ColoredCounter(v) {}
+};
 ```
 
-- `struct`：只有数据成员，全 public，聚合初始化，无方法/继承
-- `class`：数据 + 方法，默认 `private`，支持构造/析构、`this`、`static`、`const` 成员函数
-- 成员函数默认虚函数；支持单继承与 `super`；不支持多重类继承与抽象类
-- `interface`：只声明方法，类可实现多个接口
-- 内建 `error` 接口：`i32 code(); string message();`
+- 类型别名：`type Name = Existing;`，与 C++ 一样是真别名，不是 Go 的新类型
+- `struct`：数据成员和方法全部 `public`；可有构造函数、`init`、模板；成员函数非虚；不支持派生和接口实现
+- `class`：数据 + 方法，默认 `private`，支持构造/析构、`this`、`static`、`const` 成员函数、`init`
+- `class` 成员函数默认虚函数；支持单继承与 `super`；接口用 `impl:` 实现，例如 `class a : parentClass impl: IColor, ICapture {}`
+- 不支持多重类继承与抽象类
+- `interface`：只声明方法签名，没有方法体或默认实现，接口声明本身不生成方法实现；编译器按方法名、参数类型、返回类型和 `const` 检查实现是否齐全；支持接口类型的变量、参数、返回值和字段；通过接口类型调用时执行具体类上的方法
+- 派生类自动继承基类已经实现的接口
+- `init`：`class`/`struct` 的初始化块，在构造函数体之前执行
+- 内建 `error` 接口：`i32 code(); string message();`，类须写 `impl: error`（或继承已实现该接口的基类）
 
 ## 泛型
 
@@ -104,6 +129,12 @@ public:
     T get() { return value; }
 private:
     T value;
+};
+
+struct Pair<T> {
+    T first;
+    T second;
+    T left() { return first; }
 };
 ```
 
@@ -146,7 +177,7 @@ void main() {
 ```
 
 - `throw expr`、`throw;` 重抛
-- `catch (error e)` 匹配任意实现 `error` 的类型；`catch (...)` 必须最后
+- `catch (error e)` 匹配任意通过 `impl: error` 实现该接口的类型；`catch (...)` 必须最后
 - 也可返回 `[T, error]` 或 `optional<T>`
 - `await` 被拒绝的 Promise 在 `await` 处抛出异常
 

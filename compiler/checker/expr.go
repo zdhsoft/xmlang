@@ -353,7 +353,96 @@ func (c *Checker) checkTypeExpr(e *ast.TypeExprNode) *types.Type {
 // Identifiers
 // ---------------------------------------------------------------------------
 
+// specialIdent resolves the compile-time special identifiers defined in
+// §12.6 of the language specification. Returns (nil, nil) for ordinary names.
+func (c *Checker) specialIdent(e *ast.Ident) (*Sym, *types.Type) {
+	switch e.Name {
+	case "__LINE__":
+		line := int64(e.Span().Start.Line)
+		return &Sym{Kind: SymSpecial, Name: "__LINE__", SpecialKind: "__LINE__", SpecialInt: line, Type: types.I32}, types.I32
+	case "__FILE__":
+		file := e.Span().Start.File
+		if file == "" {
+			file = c.filePath()
+		}
+		return &Sym{Kind: SymSpecial, Name: "__FILE__", SpecialKind: "__FILE__", SpecialText: file, Type: types.String}, types.String
+	case "__FUNC__":
+		name := c.currentFuncDisplayName()
+		return &Sym{Kind: SymSpecial, Name: "__FUNC__", SpecialKind: "__FUNC__", SpecialText: name, Type: types.String}, types.String
+	case "__CLASS__":
+		name := c.currentClassDisplayName()
+		return &Sym{Kind: SymSpecial, Name: "__CLASS__", SpecialKind: "__CLASS__", SpecialText: name, Type: types.String}, types.String
+	}
+	return nil, nil
+}
+
+// currentFuncDisplayName implements the __FUNC__ value: the current function
+// name, including concrete type arguments for generic instantiations.
+func (c *Checker) currentFuncDisplayName() string {
+	if c.curFunc == nil {
+		return ""
+	}
+	name := c.curFunc.Name
+	if name == "" && c.curFunc.Decl != nil {
+		name = c.curFunc.Decl.Name
+	}
+	if c.curFunc.Receiver != nil && c.curFunc.IsCtor {
+		name = c.curFunc.Receiver.Name
+	}
+	if c.curFunc.IsDtor {
+		if c.curFunc.Receiver != nil {
+			name = "~" + c.curFunc.Receiver.Name
+		}
+	}
+	if len(c.curFunc.TypeParams) > 0 {
+		// Generic function: append concrete type arguments when bound via the
+		// active type parameter environment.
+		var args []string
+		if c.curTypeArgs != nil {
+			for _, tp := range c.curFunc.TypeParams {
+				if at, ok := c.curTypeArgs[tp.Name]; ok && at != nil {
+					args = append(args, at.String())
+				}
+			}
+		}
+		if len(args) == len(c.curFunc.TypeParams) && len(args) > 0 {
+			name += "<" + strings.Join(args, ", ") + ">"
+		}
+	}
+	return name
+}
+
+// currentClassDisplayName implements the __CLASS__ value.
+func (c *Checker) currentClassDisplayName() string {
+	if c.curType == nil {
+		return ""
+	}
+	if c.curType.Kind != "class" && c.curType.Kind != "struct" {
+		return ""
+	}
+	name := c.curType.Name
+	if len(c.curType.TypeParams) > 0 && c.curTypeArgs != nil {
+		var args []string
+		for _, tp := range c.curType.TypeParams {
+			if at, ok := c.curTypeArgs[tp.Name]; ok && at != nil {
+				args = append(args, at.String())
+			}
+		}
+		if len(args) == len(c.curType.TypeParams) && len(args) > 0 {
+			name += "<" + strings.Join(args, ", ") + ">"
+		}
+	}
+	return name
+}
+
 func (c *Checker) checkIdent(e *ast.Ident) *types.Type {
+	// 0. Compile-time special identifiers (__LINE__, __FUNC__, __CLASS__, __FILE__).
+	if sym, t := c.specialIdent(e); sym != nil {
+		c.Info.Idents[e] = sym
+		c.Info.Syms[e] = sym
+		c.Info.Types[e] = t
+		return t
+	}
 	// 1. Locals / parameters (including implicit `this`).
 	if v := c.lookupLocal(e.Name); v != nil {
 		c.Info.Idents[e] = &Sym{Kind: SymVar, Name: e.Name, Var: v, Type: v.Type}
@@ -378,12 +467,14 @@ func (c *Checker) checkIdent(e *ast.Ident) *types.Type {
 	// 3. Implicit member of the enclosing class/struct.
 	if c.curType != nil {
 		if fi := findField(c.curType, e.Name); fi != nil && !fi.Static {
+			c.checkMemberAccess(e, fi.Owner, fi.Access, e.Name, "field")
 			sym := &Sym{Kind: SymField, Name: e.Name, Field: fi, Type: fi.Type, ImplicitThis: true}
 			c.Info.Idents[e] = sym
 			c.Info.Syms[e] = sym
 			return fi.Type
 		}
 		if sf := findStaticField(c.curType, e.Name); sf != nil {
+			c.checkMemberAccess(e, sf.Owner, sf.Access, e.Name, "static field")
 			sym := &Sym{Kind: SymVar, Name: e.Name, Var: sf, Type: sf.Type, Static: true}
 			c.Info.Idents[e] = sym
 			c.Info.Syms[e] = sym
@@ -392,6 +483,7 @@ func (c *Checker) checkIdent(e *ast.Ident) *types.Type {
 		if ms := c.findMethodInHierarchy(c.curType, e.Name, c.resolveTypeArgs(e.TypeArgs)); len(ms) > 0 {
 			fi, _ := c.pickOverload(ms, nil, nil)
 			if fi != nil {
+				c.checkMemberAccess(e, fi.Receiver, fi.Access, e.Name, "method")
 				return types.FuncType(methodTypes(fi), fi.Result)
 			}
 		}
@@ -789,11 +881,11 @@ func (c *Checker) comparable(a, b *types.Type) bool {
 	if a.Kind == types.KindEnum && (b.IsInteger() || b.Kind == types.KindEnum) {
 		return true
 	}
-	if a.Kind == types.KindInterface && (b.Kind == types.KindClass || b.Kind == types.KindInterface || b.Kind == types.KindStruct) {
-		return true
+	if a.Kind == types.KindInterface && (b.Kind == types.KindClass || b.Kind == types.KindInterface) {
+		return c.implements(b, a) || c.implements(a, b)
 	}
-	if b.Kind == types.KindInterface && (a.Kind == types.KindClass || a.Kind == types.KindInterface || a.Kind == types.KindStruct) {
-		return true
+	if b.Kind == types.KindInterface && (a.Kind == types.KindClass || a.Kind == types.KindInterface) {
+		return c.implements(a, b) || c.implements(b, a)
 	}
 	return false
 }
@@ -1077,7 +1169,7 @@ func (c *Checker) assignCheck(node ast.Expr, want *types.Type, ctx string) {
 			if types.Equal(got.Elem, want.Elem) || c.derivesFrom(got.Elem, want.Elem) {
 				return
 			}
-			if want.Elem.Kind == types.KindInterface && (got.Elem.Kind == types.KindClass || got.Elem.Kind == types.KindInterface || got.Elem.Kind == types.KindStruct) {
+			if want.Elem.Kind == types.KindInterface && (got.Elem.Kind == types.KindClass || got.Elem.Kind == types.KindInterface) {
 				if c.implements(got.Elem, want.Elem) {
 					return
 				}
@@ -1096,6 +1188,34 @@ func (c *Checker) derivesFrom(got, want *types.Type) bool {
 	}
 	return false
 }
+
+// checkMemberAccess enforces public/protected/private access control for a
+// member declared on owner. It returns false (and emits a diagnostic) when the
+// current enclosing type is not allowed to access the member.
+func (c *Checker) checkMemberAccess(node ast.Node, owner *TypeDef, access, name, kind string) bool {
+	if owner == nil || access == "" || access == "public" {
+		return true
+	}
+	allowed := false
+	switch access {
+	case "private":
+		allowed = c.curType == owner
+	case "protected":
+		allowed = c.curType != nil && (c.curType == owner || c.derivesFrom(c.curType.Sem, owner.Sem))
+	default:
+		return true
+	}
+	if allowed {
+		return true
+	}
+	if kind == "constructor" {
+		c.diagAt(node, "cannot access %s constructor of class %s", access, owner.Name)
+	} else {
+		c.diagAt(node, "cannot access %s %s %q of class %s", access, kind, name, owner.Name)
+	}
+	return false
+}
+
 
 func (c *Checker) implicitNumeric(got, want *types.Type) bool {
 	if got == nil || want == nil {
@@ -1389,6 +1509,7 @@ func (c *Checker) checkBracedCall(e *ast.CallExpr) *types.Type {
 		}
 		ci := &CallInfo{Kind: CallCtor, TypeDef: td, IsCtor: true, Type: target}
 		if ctor != nil {
+			c.checkMemberAccess(e, ctor.Receiver, ctor.Access, td.Name, "constructor")
 			ci.Func = ctor
 			ci.Method = ctor
 		}
@@ -1635,10 +1756,30 @@ func (c *Checker) checkGenericCall(e *ast.CallExpr, id *ast.Ident) *types.Type {
 		if len(fs) > 0 {
 			return c.checkGenericFuncCall(e, fs, typeArgs, id.Name)
 		}
+		if sym, ok := c.mod.Selects[id.Name]; ok && sym.Kind == SymFunc {
+			if len(sym.Funcs) > 0 {
+				return c.checkGenericFuncCall(e, sym.Funcs, typeArgs, id.Name)
+			}
+			if sym.Func != nil {
+				return c.checkGenericFuncCall(e, []*FuncInfo{sym.Func}, typeArgs, id.Name)
+			}
+		}
+		if sym := c.lookupPrelude(id.Name); sym != nil && sym.Kind == SymFunc {
+			if len(sym.Funcs) > 0 {
+				return c.checkGenericFuncCall(e, sym.Funcs, typeArgs, id.Name)
+			}
+			if sym.Func != nil {
+				return c.checkGenericFuncCall(e, []*FuncInfo{sym.Func}, typeArgs, id.Name)
+			}
+		}
 	}
 	// Builtin generic type construction e.g. vector<i32>(...) unusual.
 	if bt := types.Builtin(id.Name); bt != nil {
 		return c.checkBuiltinOrConvert(e, bt, id.TypeArgs)
+	}
+	// Generic type constructor call: Box<i32>().
+	if td := c.resolveTypeByName(id.Name); td != nil && td.Kind != "enum" {
+		return c.checkCtorCall(e, td)
 	}
 	// Method on `this` with explicit type args.
 	if c.curType != nil {
@@ -1654,35 +1795,153 @@ func (c *Checker) checkGenericCall(e *ast.CallExpr, id *ast.Ident) *types.Type {
 }
 
 func (c *Checker) checkGenericFuncCall(e *ast.CallExpr, fs []*FuncInfo, typeArgs []*types.Type, name string) *types.Type {
+	// Select the generic declaration (overloads with matching arity preferred).
 	fi := fs[0]
-	c.checkArgsAgainst(e, fi, nil)
-	// Substitute type parameters in result if possible.
-	res := fi.Result
-	if fi.Decl != nil && len(fi.Decl.TypeParams) > 0 {
-		subst := map[string]*types.Type{}
-		for i, tp := range fi.Decl.TypeParams {
-			if i < len(typeArgs) {
-				subst[tp.Name] = typeArgs[i]
-			}
+	for _, cand := range fs {
+		if cand != nil && cand.Decl != nil && len(cand.Decl.TypeParams) > 0 && len(e.Args) == len(cand.Params) {
+			fi = cand
+			break
 		}
-		if len(subst) > 0 {
-			res = substituteTypeVars(res, subst)
-		} else {
-			// Infer from argument types.
-			if fi.Decl.ReturnType != nil && fi.Decl.ReturnType.Kind == ast.TypeNamed {
-				for i, p := range fi.Params {
-					if p.Type != nil && p.Type.Name == "#"+fi.Decl.ReturnType.Name && i < len(e.Args) {
-						if at := c.Info.Types[e.Args[i].Value]; at != nil {
-							res = at
-						}
-					}
+	}
+	if fi == nil || fi.Decl == nil || len(fi.Decl.TypeParams) == 0 {
+		return c.checkFuncCall(e, fs, name)
+	}
+	// Check arguments against the unsubstituted signature; infer missing
+	// explicit type arguments from actual argument types.
+	argTypes := make([]*types.Type, 0, len(e.Args))
+	for _, a := range e.Args {
+		at := c.checkExpr(a.Value, false)
+		if a.Spread && at != nil && (at.Kind == types.KindVector || at.Kind == types.KindArray) {
+			at = at.Elem
+		}
+		argTypes = append(argTypes, at)
+	}
+	if len(typeArgs) == 0 {
+		subst := map[string]*types.Type{}
+		for i, p := range fi.Params {
+			if i >= len(argTypes) {
+				break
+			}
+			if p.Type != nil && p.Type.Kind == types.KindUnknown && strings.HasPrefix(p.Type.Name, "#") {
+				tn := strings.TrimPrefix(p.Type.Name, "#")
+				if _, ok := subst[tn]; !ok {
+					subst[tn] = argTypes[i]
 				}
 			}
 		}
+		for _, tp := range fi.Decl.TypeParams {
+			if at, ok := subst[tp.Name]; ok {
+				typeArgs = append(typeArgs, at)
+			} else {
+				typeArgs = append(typeArgs, types.Unknown)
+			}
+		}
 	}
-	c.Info.Calls[e] = &CallInfo{Kind: CallFree, Func: fi, TypeArgs: typeArgs, Type: res}
+	if len(typeArgs) != len(fi.Decl.TypeParams) {
+		c.diagAt(e, "generic function %q expects %d type arguments, got %d", name, len(fi.Decl.TypeParams), len(typeArgs))
+	}
+	subst := map[string]*types.Type{}
+	for i, tp := range fi.Decl.TypeParams {
+		if i < len(typeArgs) {
+			subst[tp.Name] = typeArgs[i]
+		}
+	}
+	// Substitute parameter types before checking arguments.
+	if len(subst) > 0 {
+		concrete := *fi
+		concrete.Params = make([]ParamInfo, len(fi.Params))
+		for i, p := range fi.Params {
+			concrete.Params[i] = p
+			concrete.Params[i].Type = substituteTypeVars(p.Type, subst)
+			concrete.Params[i].ElemType = substituteTypeVars(p.ElemType, subst)
+		}
+		concrete.Result = substituteTypeVars(fi.Result, subst)
+		concrete.GenericOrigin = fi
+		concrete.TypeArgs = typeArgs
+		fi = &concrete
+	}
+	// typeArgs may have been inferred above; make sure GenericOrigin is set even
+	// when no substitution map was needed.
+	if fi.GenericOrigin == nil && len(fi.Decl.TypeParams) > 0 {
+		concrete := *fi
+		concrete.GenericOrigin = fi
+		concrete.TypeArgs = typeArgs
+		fi = &concrete
+	}
+	c.checkArgsWithTypes(e, fi, argTypes)
+	// Constraint validation (inline bounds + where clause).
+	tps := make([]ast.TypeParam, len(fi.Decl.TypeParams))
+	for i, tp := range fi.Decl.TypeParams {
+		tps[i] = tp
+		if len(fi.Decl.Where[tp.Name]) > 0 {
+			tps[i].Constraints = append(append([]string{}, tp.Constraints...), fi.Decl.Where[tp.Name]...)
+		}
+	}
+	c.checkTypeConstraints(tps, typeArgs, e)
+	res := fi.Result
+	c.Info.Calls[e] = &CallInfo{Kind: CallFree, Func: fi, TypeArgs: typeArgs, Args: argTypes, Type: res}
 	c.Info.Types[e] = res
 	return res
+}
+
+// checkTypeConstraints verifies built-in where constraints against the
+// concrete type arguments at an instantiation site.
+func (c *Checker) checkTypeConstraints(tps []ast.TypeParam, args []*types.Type, node ast.Node) {
+	for i, tp := range tps {
+		if i >= len(args) || args[i] == nil {
+			continue
+		}
+		for _, con := range tp.Constraints {
+			if !c.satisfiesConstraint(args[i], con) {
+				c.diagAt(node, "type %s does not satisfy constraint %s for type parameter %s", args[i].String(), con, tp.Name)
+			}
+		}
+	}
+}
+
+// satisfiesConstraint reports whether `t` satisfies the built-in constraint.
+// User-defined constraints name an interface the type must implement.
+func (c *Checker) satisfiesConstraint(t *types.Type, con string) bool {
+	if t == nil || t.Kind == types.KindUnknown {
+		return true
+	}
+	switch con {
+	case "Numeric":
+		return t.Kind == types.KindInt || t.Kind == types.KindF64 || t.Kind == types.KindDecimal || t.Kind == types.KindByte || t.Kind == types.KindUint
+	case "Comparable", "Equatable", "Hashable":
+		switch t.Kind {
+		case types.KindInt, types.KindUint, types.KindByte, types.KindF64, types.KindBool,
+			types.KindChar, types.KindString, types.KindDecimal, types.KindEnum:
+			return true
+		}
+		td := c.typeDefOf(t)
+		if td != nil {
+			if t.Kind == types.KindStruct || t.Kind == types.KindClass {
+				return true
+			}
+			for _, it := range td.Interfaces {
+				if it.Name == con {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// User-defined interface constraint.
+	if td := c.typeDefOf(t); td != nil {
+		for _, it := range td.Interfaces {
+			if it.Name == con {
+				return true
+			}
+		}
+		if t.Kind == types.KindClass || t.Kind == types.KindStruct {
+			for _, m := range c.findMethodInHierarchy(td, "equals", nil) {
+				_ = m
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *Checker) checkFuncCall(e *ast.CallExpr, fs []*FuncInfo, name string) *types.Type {
@@ -1909,6 +2168,7 @@ func (c *Checker) checkMethodCall(e *ast.CallExpr, recvT *types.Type, ms []*Func
 		c.Info.Calls[e] = &CallInfo{Kind: CallUnknown, Type: types.Unknown}
 		return types.Unknown
 	}
+	c.checkMemberAccess(e, fi.Receiver, fi.Access, name, "method")
 	c.checkArgsWithTypes(e, fi, argTypes)
 	res := fi.Result
 	if fi.IsCtor {
@@ -1925,6 +2185,7 @@ func (c *Checker) checkMethodCall(e *ast.CallExpr, recvT *types.Type, ms []*Func
 		RecvExpr: recvExpr,
 		RecvType: recvT,
 		Args:     argTypes,
+		TypeArgs: fi.TypeArgs,
 		Type:     res,
 		Variadic: fi.Variadic,
 	}
@@ -1932,6 +2193,18 @@ func (c *Checker) checkMethodCall(e *ast.CallExpr, recvT *types.Type, ms []*Func
 }
 
 func (c *Checker) checkMemberCall(e *ast.CallExpr, me *ast.MemberExpr) *types.Type {
+	res := c.checkMemberCallRaw(e, me)
+	if me.Optional {
+		if ci := c.Info.Calls[e]; ci != nil && (ci.Kind == CallMethod || ci.Kind == CallBuiltin || ci.Kind == CallFuncValue) {
+			ci.OptionalChain = true
+		}
+		res = wrapOptionalResult(res)
+		c.Info.Types[e] = res
+	}
+	return res
+}
+
+func (c *Checker) checkMemberCallRaw(e *ast.CallExpr, me *ast.MemberExpr) *types.Type {
 	// Module-qualified function call: `mod.fn(...)` / `mod::fn(...)`.
 	if id, ok := me.X.(*ast.Ident); ok && c.mod != nil {
 		if md, ok := c.mod.Aliases[id.Name]; ok {
@@ -2035,6 +2308,11 @@ func (c *Checker) substituteMethods(ms []*FuncInfo, recvT *types.Type) []*FuncIn
 			nf.Params[i].ElemType = substituteTypeVars(p.ElemType, subst)
 		}
 		nf.Result = substituteTypeVars(m.Result, subst)
+		nf.TypeParams = nil
+		// Keep the original declaration pointer but tag this copy with the
+		// concrete type arguments so codegen emits/finds the specialized body.
+		nf.TypeArgs = recvT.Args
+		nf.GenericOrigin = m
 		out = append(out, &nf)
 	}
 	return out
@@ -2055,6 +2333,7 @@ func (c *Checker) checkStaticMethodCall(e *ast.CallExpr, recvT *types.Type, td *
 		c.Info.Calls[e] = &CallInfo{Kind: CallUnknown, Type: types.Unknown}
 		return types.Unknown
 	}
+	c.checkMemberAccess(e, fi.Receiver, fi.Access, name, "method")
 	c.checkArgsWithTypes(e, fi, argTypes)
 	res := fi.Result
 	if res == nil {
@@ -2111,6 +2390,12 @@ func (c *Checker) checkCtorCall(e *ast.CallExpr, td *TypeDef) *types.Type {
 	if len(td.TypeParams) > 0 {
 		if len(typeArgs) == len(td.TypeParams) {
 			inst = c.instantiateTypeDef(td, typeArgs)
+			var tps []ast.TypeParam
+			for _, tp := range td.TypeParams {
+				tp.Constraints = append(tp.Constraints, td.Where[tp.Name]...)
+				tps = append(tps, tp)
+			}
+			c.checkTypeConstraints(tps, typeArgs, e)
 		} else {
 			// Infer from ctor arguments.
 			inferred := make([]*types.Type, len(td.TypeParams))
@@ -2154,6 +2439,7 @@ func (c *Checker) checkCtorCall(e *ast.CallExpr, td *TypeDef) *types.Type {
 			c.Info.Calls[e] = &CallInfo{Kind: CallCtor, TypeDef: td, Type: inst, Args: argTypes}
 			return inst
 		}
+		c.checkMemberAccess(e, ctor.Receiver, ctor.Access, td.Name, "constructor")
 		c.checkArgsWithTypes(e, ctor, argTypes)
 	} else if td.Kind == "class" || td.Kind == "struct" {
 		if len(td.TypeParams) == 0 && td.Kind == "class" && len(argTypes) > 0 {
@@ -2173,7 +2459,11 @@ func (c *Checker) checkCtorCall(e *ast.CallExpr, td *TypeDef) *types.Type {
 		}
 	}
 	// Implicit copy/structural constructor for structs is ok.
-	ci := &CallInfo{Kind: CallCtor, TypeDef: td, Func: ctor, Method: ctor, Args: argTypes, Type: inst, IsCtor: true}
+	var instArgs []*types.Type
+	if inst != nil {
+		instArgs = inst.Args
+	}
+	ci := &CallInfo{Kind: CallCtor, TypeDef: td, Func: ctor, Method: ctor, Args: argTypes, Type: inst, IsCtor: true, TypeArgs: instArgs}
 	c.Info.Calls[e] = ci
 	c.Info.Types[e] = inst
 	return inst
@@ -2267,7 +2557,7 @@ func (c *Checker) checkMember(e *ast.MemberExpr) *types.Type {
 	}
 	// 2. Qualified type/enum access: `Color.Red`, `Type::staticField`, `Tenant::CONST`.
 	if td := c.resolveCalleeTypeDef(e.X); td != nil {
-		if sym := c.typeMember(td, e.Name); sym != nil {
+		if sym := c.typeMember(e, td, e.Name); sym != nil {
 			c.Info.Members[e] = sym
 			c.Info.Syms[e] = sym
 			return c.symType(sym)
@@ -2344,6 +2634,9 @@ func wrapOptionalResult(t *types.Type) *types.Type {
 	if t.Kind == types.KindOptional {
 		return t
 	}
+	if t.Kind == types.KindVoid || t.Kind == types.KindNil {
+		return t
+	}
 	if t.IsReference() {
 		return t
 	}
@@ -2367,7 +2660,7 @@ func (c *Checker) memberTypeOf(e *ast.MemberExpr, recvT *types.Type, chain bool)
 		}
 	case types.KindEnum:
 		if td := c.typeDefOf(recvT); td != nil {
-			if sym := c.typeMember(td, e.Name); sym != nil {
+			if sym := c.typeMember(e, td, e.Name); sym != nil {
 				c.Info.Members[e] = sym
 				c.Info.Syms[e] = sym
 				return c.symType(sym)
@@ -2376,6 +2669,7 @@ func (c *Checker) memberTypeOf(e *ast.MemberExpr, recvT *types.Type, chain bool)
 	}
 	if td := c.typeDefOf(recvT); td != nil {
 		if fi := findField(td, e.Name); fi != nil {
+			c.checkMemberAccess(e, fi.Owner, fi.Access, e.Name, "field")
 			ft := fi.Type
 			if len(recvT.Args) > 0 && len(td.TypeParams) > 0 {
 				subst := map[string]*types.Type{}
@@ -2393,6 +2687,7 @@ func (c *Checker) memberTypeOf(e *ast.MemberExpr, recvT *types.Type, chain bool)
 			return ft
 		}
 		if sf := findStaticField(td, e.Name); sf != nil {
+			c.checkMemberAccess(e, sf.Owner, sf.Access, e.Name, "static field")
 			sym := &Sym{Kind: SymVar, Name: e.Name, Var: sf, Type: sf.Type, Static: true}
 			c.Info.Members[e] = sym
 			c.Info.Syms[e] = sym
@@ -2402,6 +2697,7 @@ func (c *Checker) memberTypeOf(e *ast.MemberExpr, recvT *types.Type, chain bool)
 		if ms := c.findMethodInHierarchy(td, e.Name, c.resolveTypeArgs(e.TypeArgs)); len(ms) > 0 {
 			ms = c.substituteMethods(ms, recvT)
 			fi := ms[0]
+			c.checkMemberAccess(e, fi.Receiver, fi.Access, e.Name, "method")
 			sym := &Sym{Kind: SymMethod, Name: e.Name, Method: fi, Methods: ms, Type: types.FuncType(methodTypes(fi), fi.Result)}
 			c.Info.Members[e] = sym
 			c.Info.Syms[e] = sym
@@ -2425,7 +2721,7 @@ func (c *Checker) checkModuleMember(e *ast.MemberExpr, md *ModuleInfo) *types.Ty
 	return t
 }
 
-func (c *Checker) typeMember(td *TypeDef, name string) *Sym {
+func (c *Checker) typeMember(node ast.Node, td *TypeDef, name string) *Sym {
 	if td == nil {
 		return nil
 	}
@@ -2435,6 +2731,7 @@ func (c *Checker) typeMember(td *TypeDef, name string) *Sym {
 		}
 	}
 	if sf := findStaticField(td, name); sf != nil {
+		c.checkMemberAccess(node, sf.Owner, sf.Access, name, "static field")
 		return &Sym{Kind: SymVar, Name: name, Var: sf, Type: sf.Type, Static: true}
 	}
 	if td.Kind == "enum" && name == "values" {
@@ -2442,6 +2739,7 @@ func (c *Checker) typeMember(td *TypeDef, name string) *Sym {
 	}
 	if ms := c.findMethodInHierarchy(td, name, nil); len(ms) > 0 {
 		fi := ms[0]
+		c.checkMemberAccess(node, fi.Receiver, fi.Access, name, "method")
 		return &Sym{Kind: SymMethod, Name: name, Method: fi, Methods: ms, Type: types.FuncType(methodTypes(fi), fi.Result), Static: true}
 	}
 	return nil

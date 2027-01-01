@@ -1,0 +1,13 @@
+// 3.1 位置解构
+struct Point {
+    f64 x;
+    f64 y;
+};
+
+void main() {
+    auto [a, b, c] = vector<i32>{1, 2, 3};
+    auto [x, y] = Point{10, 20};    // 按字段顺序
+
+    println(a + b + c);             // 6
+    println(x + y);                 // 30
+}

@@ -26,6 +26,18 @@ type fnCtx struct {
 	ctrl       []ctrlScope
 	terminated bool
 	dropped    map[string]bool
+	// deferStack tracks active lexical blocks for LIFO cleanup on normal exit,
+	// return, break, and out. Each entry records the ctrl depth at push time so
+	// break/out/continue can drain the scopes they leave behind.
+	deferStack []deferScope
+	// collecting, when non-nil, records popped defer expressions for exception
+	// unwinding replay inside try bodies.
+	collecting *[]ast.Expr
+}
+
+type deferScope struct {
+	depth int
+	exprs []ast.Expr
 }
 
 // ctrlScope records a control-flow target for break/out lowering.
@@ -177,7 +189,36 @@ func (g *gen) emitFunctionBodies() {
 		if len(fn.Decl.TypeParams) > 0 {
 			continue
 		}
+		if fn.Receiver != nil && len(fn.Receiver.TypeParams) > 0 {
+			continue
+		}
 		g.emitFunction(fn)
+	}
+	// Emit monomorphized specializations discovered while emitting call sites,
+	// repeating until no new instantiations appear.
+	for i := 0; i < len(g.specOrder); i++ {
+		sp := g.specOrder[i]
+		if g.emitted[sp] {
+			continue
+		}
+		g.emitted[sp] = true
+		g.emitFunction(sp)
+	}
+	// A specialization may have registered new instantiations inside its body.
+	for {
+		emittedAny := false
+		for i := 0; i < len(g.specOrder); i++ {
+			sp := g.specOrder[i]
+			if g.emitted[sp] {
+				continue
+			}
+			g.emitted[sp] = true
+			g.emitFunction(sp)
+			emittedAny = true
+		}
+		if !emittedAny {
+			break
+		}
 	}
 }
 
@@ -185,6 +226,8 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	name := g.funcName(fn)
 	params, ptypes := g.paramSignature(fn)
 	saved := g.curFn
+	savedSubst := g.curSubst
+	g.curSubst = g.substFor(fn)
 	c := g.newFn(name, params, ptypes, fn.Result)
 	g.curFn = c
 	argIdx := 0
@@ -215,7 +258,7 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 			if vi := g.info.ParamVars[&fn.Decl.Params[i]]; vi != nil {
 				as := c.params[xm.StringCat("%arg", xm.I(argIdx+i))]
 				if as != nil {
-					c.locals[vi] = &slot{ptr: as.ptr, t: vi.Type}
+					c.locals[vi] = &slot{ptr: as.ptr, t: g.subst(vi.Type)}
 				}
 			}
 		}
@@ -232,7 +275,34 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 		c.terminated = true
 	}
 	g.curFn = saved
+	g.curSubst = savedSubst
 	g.bodies = append(g.bodies, c.build())
+}
+
+// substFor builds the type-parameter substitution environment for a
+// monomorphized function specialization.
+func (g *gen) substFor(fn *checker.FuncInfo) map[string]*types.Type {
+	if fn == nil || len(fn.TypeArgs) == 0 {
+		return nil
+	}
+	origin := fn.GenericOrigin
+	if origin == nil {
+		origin = fn
+	}
+	tps := origin.Decl.TypeParams
+	if len(tps) == 0 && origin.Receiver != nil {
+		tps = origin.Receiver.TypeParams
+	}
+	subst := map[string]*types.Type{}
+	for i, tp := range tps {
+		if i < len(fn.TypeArgs) {
+			subst[tp.Name] = fn.TypeArgs[i]
+		}
+	}
+	if len(subst) == 0 {
+		return nil
+	}
+	return subst
 }
 
 func (g *gen) emitCtorPrologue(fn *checker.FuncInfo, c *fnCtx) {
@@ -242,36 +312,185 @@ func (g *gen) emitCtorPrologue(fn *checker.FuncInfo, c *fnCtx) {
 		c.this = c.temp()
 		c.emit(xm.StringCat("  ", c.this, " = alloca ptr"))
 		id := c.temp()
-		c.emit(xm.StringCat("  ", id, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+		c.emit(xm.StringCat("  ", id, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
 		c.emit(xm.StringCat("  store ptr ", id, ", ptr ", c.this))
 	}
 	obj := c.temp()
 	c.emit(xm.StringCat("  ", obj, " = load ptr, ptr ", c.this))
-	// Field initializers from the class declaration.
-	g.emitFieldDefaults(td, obj)
-	// Explicit constructor initializer list.
+	// Step 1: if this is a derived class ctor, run the base constructor first,
+	// or at least the base type's field defaults, init blocks and declared base
+	// ctor initializer-list entries when no explicit base ctor call was given.
+	baseCalled := false
 	for _, ci := range g.info.CtorInits[fn.Decl] {
 		if ci.Base != nil {
-			// Base fields are flattened into the derived layout; initialize them
-			// against the same `this` pointer.
-			g.emitCtorInitForBase(fn.Decl, ci, obj)
-			continue
+			baseCalled = true
+			if ci.Base.Decl != nil && ci.Base.Decl.Body != nil {
+				g.emitBaseCtorCall(ci.Base, ci.Args, obj)
+			} else {
+				g.emitBaseConstruction(td.Base, obj, ci.Args, ci.Base)
+			}
+			break
 		}
+	}
+	if td.Base != nil && !baseCalled {
+		// Prefer the base's zero-argument constructor when one exists so its
+		// body and full construction chain run; otherwise initialize the base
+		// fields and init blocks directly.
+		if zc := g.findZeroArgCtor(td.Base); zc != nil && zc.Decl != nil && zc.Decl.Body != nil {
+			g.emitBaseCtorCall(zc, nil, obj)
+		} else {
+			g.emitBaseConstruction(td.Base, obj, nil, nil)
+		}
+	}
+	// Step 2: own field defaults, then constructor initializer-list field entries
+	// in declaration order.
+	g.emitOwnFieldDefaults(td, obj)
+	for _, ci := range g.info.CtorInits[fn.Decl] {
 		if ci.Field == nil || len(ci.Args) == 0 {
 			continue
 		}
+		ft := g.subst(ci.Field.Type)
 		val, vt := g.expr(ci.Args[0])
-		val = g.convert(val, vt, ci.Field.Type, ci.Args[0])
+		val = g.convert(val, vt, ft, ci.Args[0])
 		off := g.fieldOffset(td, ci.Field)
 		fp := c.temp()
 		c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
-		if isRefType(ci.Field.Type) {
+		if isRefType(ft) {
 			c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
 		}
-		c.emit(xm.StringCat("  store ", g.llFieldType(ci.Field.Type), " ", val, ", ptr ", fp))
-		if isRefType(ci.Field.Type) {
+		c.emit(xm.StringCat("  store ", g.llFieldType(ft), " ", val, ", ptr ", fp))
+		if isRefType(ft) {
 			c.emit(xm.StringCat("  call void @xm_release(ptr ", val, ")"))
 		}
+	}
+	// Step 3: init blocks in declaration order, before ctor body.
+	g.emitInitBlocks(td, obj)
+}
+
+// emitBaseConstruction runs only base type initialization up to the base ctor
+// prologue (field defaults, declared base init-list entries, init blocks) when
+// no explicit base ctor was named; used for implicit zero-arg construction.
+func (g *gen) emitBaseConstruction(base *checker.TypeDef, obj string, args []ast.Expr, baseCtor *checker.FuncInfo) {
+	if base == nil {
+		return
+	}
+	// If the base has a real ctor function and we are not already inside one,
+	// invoke it so its body runs too (handles chained base constructors).
+	if baseCtor != nil && baseCtor.Decl != nil && baseCtor.Decl.Body != nil && g.curFn != nil {
+		g.emitBaseCtorCall(baseCtor, args, obj)
+		return
+	}
+	// Walk the inheritance chain from the root down.
+	if base.Base != nil {
+		if zc := g.findZeroArgCtor(base.Base); zc != nil && zc.Decl != nil && zc.Decl.Body != nil {
+			g.emitBaseCtorCall(zc, nil, obj)
+		} else {
+			g.emitBaseConstruction(base.Base, obj, nil, nil)
+		}
+	}
+	// Implicit base ctor path: base defaults -> base init-list (none) -> base init blocks.
+	g.emitOwnFieldDefaults(base, obj)
+	g.emitInitBlocks(base, obj)
+}
+
+func (g *gen) findZeroArgCtor(td *checker.TypeDef) *checker.FuncInfo {
+	if td == nil {
+		return nil
+	}
+	for _, ctor := range td.Ctors {
+		if ctor.Variadic {
+			if len(ctor.Params)-1 <= 0 {
+				return ctor
+			}
+			continue
+		}
+		if len(ctor.Params) == 0 {
+			return ctor
+		}
+	}
+	return nil
+}
+
+// emitBaseCtorCall invokes a base constructor function passing the already
+// allocated derived object as `this`.
+func (g *gen) emitBaseCtorCall(baseCtor *checker.FuncInfo, args []ast.Expr, obj string) {
+	if baseCtor == nil {
+		return
+	}
+	parts := []string{"ptr " + obj}
+	var dropVals []string
+	var dropTypes []*types.Type
+	for i, a := range args {
+		v, vt := g.expr(a)
+		var pt *types.Type
+		if i < len(baseCtor.Params) {
+			pt = baseCtor.Params[i].Type
+			v = g.convert(v, vt, pt, a)
+		}
+		lt := g.llType(pt)
+		if lt == "void" {
+			lt = "ptr"
+		}
+		parts = append(parts, xm.StringCat(lt, " ", v))
+		dropVals = append(dropVals, v)
+		dropTypes = append(dropTypes, pt)
+	}
+	g.curFn.emit(xm.StringCat("  call void @", g.funcName(baseCtor), "(", strings.Join(parts, ", "), ")"))
+	for i, v := range dropVals {
+		if dt := dropTypes[i]; dt != nil && isRefType(dt) {
+			g.dropRef(v)
+		}
+	}
+}
+
+// emitOwnFieldDefaults runs only the field default initializers owned by td
+// (not inherited ones, which were handled by the base construction step).
+func (g *gen) emitOwnFieldDefaults(td *checker.TypeDef, obj string) {
+	c := g.curFn
+	for _, f := range td.OwnFields {
+		if f.Decl == nil || f.Decl.Init == nil {
+			continue
+		}
+		ft := g.subst(f.Type)
+		val, vt := g.expr(f.Decl.Init)
+		val = g.convert(val, vt, ft, f.Decl.Init)
+		off := g.fieldOffset(td, f)
+		fp := c.temp()
+		c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
+		if isRefType(ft) {
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
+		}
+		c.emit(xm.StringCat("  store ", g.llFieldType(ft), " ", val, ", ptr ", fp))
+		if isRefType(ft) {
+			c.emit(xm.StringCat("  call void @xm_release(ptr ", val, ")"))
+		}
+	}
+}
+
+// emitInitBlocks runs instance `init { ... }` blocks in declaration order.
+func (g *gen) emitInitBlocks(td *checker.TypeDef, obj string) {
+	if td == nil || td.Class == nil || len(td.Class.Inits) == 0 {
+		return
+	}
+	c := g.curFn
+	savedThis := c.names["this"]
+	savedThisPtr := c.this
+	thisSlot := c.temp()
+	c.emit(xm.StringCat("  ", thisSlot, " = alloca ptr"))
+	c.emit(xm.StringCat("  store ptr ", obj, ", ptr ", thisSlot))
+	c.this = thisSlot
+	c.names["this"] = &slot{ptr: obj, t: td.Sem}
+	for _, ib := range td.Class.Inits {
+		if ib == nil || ib.Body == nil {
+			continue
+		}
+		g.emitNonTargetBlock(ib.Body)
+	}
+	c.this = savedThisPtr
+	if savedThis != nil {
+		c.names["this"] = savedThis
+	} else {
+		delete(c.names, "this")
 	}
 }
 
@@ -284,16 +503,17 @@ func (g *gen) emitFieldDefaults(td *checker.TypeDef, obj string) {
 		if f.Decl == nil || f.Decl.Init == nil {
 			continue
 		}
+		ft := g.subst(f.Type)
 		val, vt := g.expr(f.Decl.Init)
-		val = g.convert(val, vt, f.Type, f.Decl.Init)
+		val = g.convert(val, vt, ft, f.Decl.Init)
 		off := g.fieldOffset(td, f)
 		fp := c.temp()
 		c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
-		if isRefType(f.Type) {
+		if isRefType(ft) {
 			c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
 		}
-		c.emit(xm.StringCat("  store ", g.llFieldType(f.Type), " ", val, ", ptr ", fp))
-		if isRefType(f.Type) {
+		c.emit(xm.StringCat("  store ", g.llFieldType(ft), " ", val, ", ptr ", fp))
+		if isRefType(ft) {
 			c.emit(xm.StringCat("  call void @xm_release(ptr ", val, ")"))
 		}
 	}
@@ -339,13 +559,13 @@ func (g *gen) emitCtorInitForBase(decl *ast.FuncDecl, ci checker.CtorInit, baseT
 // Field layout
 // ---------------------------------------------------------------------------
 
-func slotBytes(td *checker.TypeDef) int64 {
+func (g *gen) slotBytes(td *checker.TypeDef) int64 {
 	if td == nil {
 		return 16
 	}
 	var off int64 = 16
 	for _, f := range td.AllFields {
-		align, size := fieldLayout(f.Type)
+		align, size := fieldLayout(g.subst(f.Type))
 		if align > 0 {
 			off = (off + align - 1) / align * align
 		}
@@ -391,7 +611,7 @@ func (g *gen) fieldOffset(td *checker.TypeDef, f *checker.FieldInfo) int64 {
 	}
 	var off int64 = 16
 	for _, fl := range td.AllFields {
-		align, size := fieldLayout(fl.Type)
+		align, size := fieldLayout(g.subst(fl.Type))
 		if align > 0 {
 			off = (off + align - 1) / align * align
 		}
@@ -419,6 +639,81 @@ func (g *gen) fieldOffsetByName(td *checker.TypeDef, name string) int64 {
 // Statements
 // ---------------------------------------------------------------------------
 
+// emitDefersAbove emits deferred expressions in LIFO order for every active
+// defer scope whose ctrl depth is strictly greater than `ctrlIdx`. It is used
+// by break/out/continue to drain the scopes they exit.
+func (g *gen) emitDefersAbove(ctrlIdx int) {
+	c := g.curFn
+	for i := len(c.deferStack) - 1; i >= 0; i-- {
+		sc := c.deferStack[i]
+		if sc.depth <= ctrlIdx {
+			continue
+		}
+		for j := len(sc.exprs) - 1; j >= 0; j-- {
+			val, vt := g.expr(sc.exprs[j])
+			g.dropTmp(val, vt)
+		}
+	}
+}
+
+// emitDefers emits deferred expressions in LIFO order for the current (top)
+// block and all nested ones.
+func (g *gen) emitDefersTop() {
+	c := g.curFn
+	if len(c.deferStack) == 0 {
+		return
+	}
+	sc := c.deferStack[len(c.deferStack)-1]
+	for j := len(sc.exprs) - 1; j >= 0; j-- {
+		val, vt := g.expr(sc.exprs[j])
+		g.dropTmp(val, vt)
+	}
+}
+
+// emitAllDefers drains every active defer scope up to the function boundary.
+func (g *gen) emitAllDefers() {
+	c := g.curFn
+	for i := len(c.deferStack) - 1; i >= 0; i-- {
+		sc := c.deferStack[i]
+		for j := len(sc.exprs) - 1; j >= 0; j-- {
+			val, vt := g.expr(sc.exprs[j])
+			g.dropTmp(val, vt)
+		}
+	}
+}
+
+func (g *gen) pushDeferScope() {
+	c := g.curFn
+	c.deferStack = append(c.deferStack, deferScope{depth: len(c.ctrl)})
+}
+
+func (g *gen) popDeferScope() {
+	c := g.curFn
+	if len(c.deferStack) == 0 {
+		return
+	}
+	sc := c.deferStack[len(c.deferStack)-1]
+	c.deferStack = c.deferStack[:len(c.deferStack)-1]
+	if c.collecting != nil && len(sc.exprs) > 0 {
+		*c.collecting = append(*c.collecting, sc.exprs...)
+	}
+}
+
+// collectDefers runs emitFn and returns the defer expressions registered by
+// blocks inside it, flattened in LIFO execution order (innermost first). Used
+// by try/catch lowering to replay block defers on the exception path.
+func (g *gen) collectDefers(emitFn func()) []ast.Expr {
+	c := g.curFn
+	saved := c.deferStack
+	var collected []ast.Expr
+	c.deferStack = []deferScope{{depth: len(c.ctrl)}}
+	c.collecting = &collected
+	emitFn()
+	c.collecting = nil
+	c.deferStack = saved
+	return collected
+}
+
 func (g *gen) emitBlock(b *ast.BlockStmt) {
 	if b == nil {
 		return
@@ -439,6 +734,7 @@ func (g *gen) emitBlockScoped(b *ast.BlockStmt, explicit bool) {
 		end = c.label("label_end")
 	}
 	c.ctrl = append(c.ctrl, ctrlScope{kind: "block", label: b.Label, breakL: end, outL: end})
+	g.pushDeferScope()
 	for _, s := range b.Stmts {
 		if c.terminated {
 			break
@@ -446,10 +742,12 @@ func (g *gen) emitBlockScoped(b *ast.BlockStmt, explicit bool) {
 		g.stmt(s)
 	}
 	if !c.terminated {
+		g.emitDefersTop()
 		c.emit(xm.StringCat("  br label %", end))
 	}
 	c.emit(xm.StringCat(end, ":"))
 	c.ctrl = c.ctrl[:len(c.ctrl)-1]
+	g.popDeferScope()
 	c.terminated = false
 	_ = explicit
 }
@@ -462,6 +760,7 @@ func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) {
 	}
 	c := g.curFn
 	end := c.label("block_end")
+	g.pushDeferScope()
 	for _, s := range b.Stmts {
 		if c.terminated {
 			break
@@ -469,9 +768,11 @@ func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) {
 		g.stmt(s)
 	}
 	if !c.terminated {
+		g.emitDefersTop()
 		c.emit(xm.StringCat("  br label %", end))
 	}
 	c.emit(xm.StringCat(end, ":"))
+	g.popDeferScope()
 	c.terminated = false
 }
 
@@ -494,6 +795,7 @@ func (g *gen) emitLoopBody(body ast.Stmt) {
 		c := g.curFn
 		end := c.label("body_end")
 		c.ctrl = append(c.ctrl, ctrlScope{kind: "loop_body", outL: end})
+		g.pushDeferScope()
 		for _, s := range b.Stmts {
 			if c.terminated {
 				break
@@ -501,10 +803,12 @@ func (g *gen) emitLoopBody(body ast.Stmt) {
 			g.stmt(s)
 		}
 		if !c.terminated {
+			g.emitDefersTop()
 			c.emit(xm.StringCat("  br label %", end))
 		}
 		c.emit(xm.StringCat(end, ":"))
 		c.ctrl = c.ctrl[:len(c.ctrl)-1]
+		g.popDeferScope()
 		c.terminated = false
 		return
 	}
@@ -543,6 +847,19 @@ func (g *gen) stmt(s ast.Stmt) {
 		g.emitBreak(st.Label)
 	case *ast.ContinueStmt:
 		if len(c.continueTo) > 0 {
+			// Continue exits all scopes nested inside the loop body, then jumps.
+			idx := -1
+			for i := len(c.ctrl) - 1; i >= 0; i-- {
+				if c.ctrl[i].kind == "loop_body" {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				g.emitDefersAbove(idx)
+			} else {
+				g.emitAllDefers()
+			}
 			c.emit(xm.StringCat("  br label %", c.continueTo[len(c.continueTo)-1]))
 			c.terminated = true
 		}
@@ -551,9 +868,11 @@ func (g *gen) stmt(s ast.Stmt) {
 	case *ast.ReturnStmt:
 		g.retStmt(st)
 	case *ast.DeferStmt:
-		// Deferred calls are lowered as immediate calls in this version.
-		val, vt := g.expr(st.X)
-		g.dropTmp(val, vt)
+		if len(c.deferStack) == 0 {
+			g.pushDeferScope()
+		}
+		idx := len(c.deferStack) - 1
+		c.deferStack[idx].exprs = append(c.deferStack[idx].exprs, st.X)
 	case *ast.ThrowStmt:
 		var exc string
 		if st.X == nil {
@@ -590,6 +909,7 @@ func (g *gen) emitBreak(label string) {
 		sc := c.ctrl[i]
 		if label != "" {
 			if sc.label == label {
+				g.emitDefersAbove(i)
 				c.emit(xm.StringCat("  br label %", sc.breakL))
 				c.terminated = true
 				return
@@ -598,6 +918,7 @@ func (g *gen) emitBreak(label string) {
 		}
 		switch sc.kind {
 		case "block", "loop", "switch":
+			g.emitDefersAbove(i)
 			c.emit(xm.StringCat("  br label %", sc.breakL))
 			c.terminated = true
 			return
@@ -613,12 +934,14 @@ func (g *gen) emitOut(label string) {
 		sc := c.ctrl[i]
 		if label != "" {
 			if sc.label == label {
+				g.emitDefersAbove(i)
 				c.emit(xm.StringCat("  br label %", sc.outL))
 				c.terminated = true
 				return
 			}
 			continue
 		}
+		g.emitDefersAbove(i)
 		c.emit(xm.StringCat("  br label %", sc.outL))
 		c.terminated = true
 		return
@@ -653,10 +976,12 @@ func (g *gen) declLocalVarOpt(d *ast.VarDecl, deferOpt bool) {
 	c := g.curFn
 	vi := g.info.Vars[d]
 	var t *types.Type
-	if vi != nil && vi.Type != nil {
-		t = vi.Type
-	} else if ti := g.info.Types[d.Init]; ti != nil {
+	if vi != nil && vi.Type != nil && vi.Type.Kind != types.KindUnknown {
+		t = g.subst(vi.Type)
+	} else if ti := g.typeOf(d.Init); ti != nil && ti.Kind != types.KindUnknown {
 		t = ti
+	} else if vi != nil && vi.Type != nil {
+		t = g.subst(vi.Type)
 	} else {
 		t = types.Unknown
 	}
@@ -1117,7 +1442,7 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 				td := typeDefOfType(declSlot.t)
 				if td != nil && len(td.AllFields) >= 2 {
 					obj := c.temp()
-					c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr null)"))
+					c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(g.slotBytes(td)), ", ptr null)"))
 					kf := td.AllFields[0]
 					kfp := c.temp()
 					c.emit(xm.StringCat("  ", kfp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(g.fieldOffset(td, kf))))
@@ -1555,24 +1880,35 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 			c.emit(xm.StringCat("  call void @xm_vec_push(ptr ", vec, ", ptr ", slot, ")"))
 			g.dropRef(box)
 		}
+		g.emitAllDefers()
 		c.emit(xm.StringCat("  ret ptr ", vec))
 		c.terminated = true
 		return
 	}
 	if s.Value == nil {
+		g.emitAllDefers()
 		c.emit("  ret void")
 		c.terminated = true
 		return
 	}
+	// Return expressions evaluate before defers run.
 	val, vt := g.expr(s.Value)
 	if c.retT != nil && c.retT.Kind != types.KindVoid {
 		val = g.convert(val, vt, c.retT, s.Value)
 	}
+	// Preserve return value across defer execution by storing into an alloca.
 	if c.retLL == "void" {
 		g.dropTmp(val, vt)
+		g.emitAllDefers()
 		c.emit("  ret void")
 	} else {
-		c.emit(xm.StringCat("  ret ", c.retLL, " ", val))
+		retSlot := c.temp()
+		c.emit(xm.StringCat("  ", retSlot, " = alloca ", c.retLL))
+		c.emit(xm.StringCat("  store ", c.retLL, " ", val, ", ptr ", retSlot))
+		g.emitAllDefers()
+		rv := c.temp()
+		c.emit(xm.StringCat("  ", rv, " = load ", c.retLL, ", ptr ", retSlot))
+		c.emit(xm.StringCat("  ret ", c.retLL, " ", rv))
 	}
 	c.terminated = true
 }
@@ -1592,7 +1928,11 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 	c.emit(xm.StringCat("  br i1 ", matched, ", label %", catchL, ", label %", afterL))
 	c.emit(xm.StringCat(afterL, ":"))
 	c.terminated = false
-	g.emitNonTargetBlock(s.Body)
+	// Collect defer expressions from blocks opened inside the try body so the
+	// exception path can replay them in LIFO order before entering catch.
+	innerDefers := g.collectDefers(func() {
+		g.emitNonTargetBlock(s.Body)
+	})
 	if !c.terminated {
 		c.emit("  call void @xm_try_leave()")
 		c.emit(xm.StringCat("  br label %", afterL, "_done"))
@@ -1601,6 +1941,11 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 	c.terminated = false
 	// Pop the try frame on the catch path (xm_throw doesn't pop).
 	c.emit("  call void @xm_try_leave()")
+	// Exception path: run defers from scopes opened inside the try body (LIFO).
+	for i := len(innerDefers) - 1; i >= 0; i-- {
+		val, vt := g.expr(innerDefers[i])
+		g.dropTmp(val, vt)
+	}
 	exc := c.temp()
 	c.emit(xm.StringCat("  ", exc, " = call ptr @xm_exc_current()"))
 	// Preserve last-resort rethrow path.

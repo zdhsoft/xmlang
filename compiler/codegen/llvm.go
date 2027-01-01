@@ -52,6 +52,24 @@ type gen struct {
 
 	// current function context
 	curFn *fnCtx
+
+	// Optional-chain receiver override: while lowering the non-null branch of
+	// a `?.` call, the receiver has already been evaluated (and possibly
+	// unwrapped from optional<T>), so emitMethodCall/emitBuiltinMethod reuse it
+	// instead of re-evaluating RecvExpr.
+	chainSet   bool
+	chainRecv  string
+	chainRecvT *types.Type
+
+	// Generic monomorphization state.
+	specs     map[string]*checker.FuncInfo // key "origPtr:typeKey" -> specialized FuncInfo clone
+	specOrder []*checker.FuncInfo          // deterministic emission order
+	emitted   map[*checker.FuncInfo]bool   // bodies already emitted
+	typeSpecs map[string]*checker.TypeDef  // "origTD.TypeID:typeKey" -> specialized TypeDef clone
+
+	// curSubst maps generic type parameter names (without '#') to concrete
+	// types while emitting a monomorphized function body.
+	curSubst map[string]*types.Type
 }
 
 // Emit generates textual LLVM IR for the checked program.
@@ -69,6 +87,9 @@ func Emit(info *checker.Info, list *diag.List) string {
 		fDeclSet:  map[string]bool{},
 		argTypes:  map[*checker.FuncInfo][]string{},
 		lambdaFn:  map[*ast.LambdaExpr]string{},
+		specs:     map[string]*checker.FuncInfo{},
+		typeSpecs: map[string]*checker.TypeDef{},
+		emitted:   map[*checker.FuncInfo]bool{},
 	}
 	g.run()
 	return g.finish()
@@ -448,12 +469,156 @@ func (g *gen) modName(mod *checker.ModuleInfo) string {
 	return g.sanitize(mod.Name)
 }
 
+// typeKey renders concrete type arguments into a deterministic key fragment.
+func typeKey(args []*types.Type) string {
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == nil {
+			parts = append(parts, "unknown")
+		} else {
+			parts = append(parts, a.String())
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// specFunc returns (creating on first use) the concrete FuncInfo clone for a
+// generic free function/method/ctor and the given type arguments. It also
+// substitutes parameter/result types and assigns a unique mangled name.
+func (g *gen) specializeGenericFunc(fn *checker.FuncInfo, typeArgs []*types.Type) *checker.FuncInfo {
+	if fn == nil {
+		return nil
+	}
+	origin := fn
+	if fn.GenericOrigin != nil {
+		origin = fn.GenericOrigin
+	}
+	if len(typeArgs) == 0 && fn.TypeArgs != nil {
+		typeArgs = fn.TypeArgs
+	}
+	if origin == nil || origin.Decl == nil {
+		return fn
+	}
+	tps := origin.Decl.TypeParams
+	if len(tps) == 0 && origin.Receiver != nil {
+		tps = origin.Receiver.TypeParams
+	}
+	if len(tps) == 0 {
+		return fn
+	}
+	if g.specs == nil {
+		g.specs = map[string]*checker.FuncInfo{}
+		g.emitted = map[*checker.FuncInfo]bool{}
+	}
+	key := xm.StringCat(fmt.Sprintf("%p", origin), ":", typeKey(typeArgs))
+	if sp, ok := g.specs[key]; ok {
+		return sp
+	}
+	sp := *origin
+	sp.TypeParams = nil
+	sp.GenericOrigin = origin
+	sp.TypeArgs = typeArgs
+	sp.Mangled = ""
+	// Substitute parameters/result.
+	subst := map[string]*types.Type{}
+	for i, tp := range tps {
+		if i < len(typeArgs) {
+			subst[tp.Name] = typeArgs[i]
+		}
+	}
+	sp.Params = make([]checker.ParamInfo, len(origin.Params))
+	for i, p := range origin.Params {
+		sp.Params[i] = p
+		sp.Params[i].Type = substTypeVar(p.Type, subst)
+		sp.Params[i].ElemType = substTypeVar(p.ElemType, subst)
+	}
+	sp.Result = substTypeVar(origin.Result, subst)
+	// Mangled name: source name + concrete type args.
+	base := origin.Name
+	if origin.Receiver != nil {
+		base = origin.Receiver.Name + "_" + origin.Name
+	}
+	if origin.IsCtor {
+		base = origin.Receiver.Name + "_ctor"
+	}
+	sp.Mangled = sanitizeIdent(xm.StringCat("xm_g_", base, "__", typeKey(typeArgs)))
+	g.specs[key] = &sp
+	g.specOrder = append(g.specOrder, &sp)
+	return &sp
+}
+
+// substTypeVar substitutes #T placeholders inside a types.Type.
+func substTypeVar(t *types.Type, subst map[string]*types.Type) *types.Type {
+	if t == nil {
+		return types.Unknown
+	}
+	if t.Kind == types.KindUnknown && strings.HasPrefix(t.Name, "#") {
+		if r, ok := subst[strings.TrimPrefix(t.Name, "#")]; ok {
+			return r
+		}
+		return types.Unknown
+	}
+	switch t.Kind {
+	case types.KindPointer:
+		return types.Pointer(substTypeVar(t.Elem, subst))
+	case types.KindVector:
+		return types.Vector(substTypeVar(t.Elem, subst))
+	case types.KindArray:
+		return types.Array(substTypeVar(t.Elem, subst), t.ArrayLen)
+	case types.KindMap:
+		return types.Map(substTypeVar(t.Key, subst), substTypeVar(t.Val, subst))
+	case types.KindSet:
+		return types.Set(substTypeVar(t.Elem, subst))
+	case types.KindOptional:
+		return types.Optional(substTypeVar(t.Elem, subst))
+	case types.KindPromise:
+		return types.Promise(substTypeVar(t.Elem, subst))
+	case types.KindFunc:
+		var ps []*types.Type
+		for _, p := range t.ParamTypes {
+			ps = append(ps, substTypeVar(p, subst))
+		}
+		return types.FuncType(ps, substTypeVar(t.Result, subst))
+	}
+	return t
+}
+
+func sanitizeIdent(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	return b.String()
+}
+
 func (g *gen) funcName(fn *checker.FuncInfo) string {
 	if fn == nil {
 		return ""
 	}
 	if n, ok := g.funcs[fn]; ok {
 		return n
+	}
+	// Monomorphized specializations get a stable mangled name derived from the
+	// source function plus concrete type arguments.
+	if fn.Mangled != "" && fn.Decl != nil {
+		g.funcs[fn] = fn.Mangled
+		return fn.Mangled
+	}
+	// A generic call carries a substituted copy (GenericOrigin + TypeArgs):
+	// resolve it to the monomorphized specialization's mangled name.
+	if fn.GenericOrigin != nil || len(fn.TypeArgs) > 0 {
+		origin := fn.GenericOrigin
+		if origin == nil {
+			origin = fn
+		}
+		sp := g.specializeGenericFunc(origin, fn.TypeArgs)
+		if sp != nil && sp != fn {
+			return g.funcName(sp)
+		}
 	}
 	// Free functions without a body map directly to runtime symbols/forward
 	// declarations. Receiver-bound members and operators must always be
@@ -611,6 +776,9 @@ func (g *gen) methodEntries(td *checker.TypeDef) []string {
 	seen := map[int64]bool{}
 	for _, m := range td.AllMethods {
 		if m == nil || m.Decl == nil || m.Decl.Body == nil || m.IsCtor || m.IsDtor || m.IsStatic || m.Operator != "" {
+			continue
+		}
+		if len(m.Decl.TypeParams) > 0 || (m.Receiver != nil && len(m.Receiver.TypeParams) > 0) {
 			continue
 		}
 		if seen[m.MethodID] {
@@ -1054,9 +1222,18 @@ func (g *gen) typeOf(e ast.Expr) *types.Type {
 		return types.Unknown
 	}
 	if t, ok := g.info.Types[e]; ok && t != nil {
-		return t
+		return g.subst(t)
 	}
 	return types.Unknown
+}
+
+// subst replaces generic type-parameter placeholders (#T) in a type using the
+// current specialization environment.
+func (g *gen) subst(t *types.Type) *types.Type {
+	if g.curSubst == nil || t == nil {
+		return t
+	}
+	return substTypeVar(t, g.curSubst)
 }
 
 func (g *gen) valueSize(t *types.Type) int64 {

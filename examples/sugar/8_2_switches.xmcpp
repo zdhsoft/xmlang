@@ -1,0 +1,26 @@
+// 8.2 编译开关：#define、#const、#import
+#import "config.def"
+
+#define LOCAL_FLAG
+
+void main() {
+#ifdef DEBUG
+    println("debug");
+#endif
+
+#if VERSION >= 2
+    println("version 2");
+#endif
+
+#ifdef ENABLE_LOG
+    println("log");
+#endif
+
+#ifdef LOCAL_FLAG
+    println("local");
+#endif
+
+    println(nameof(MAX_SIZE));
+}
+
+const i32 MAX_SIZE = 100;

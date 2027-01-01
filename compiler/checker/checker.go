@@ -65,6 +65,8 @@ type Checker struct {
 
 	typeInst   map[string]*types.Type
 	typeParams map[string]*types.Type // active type parameter bindings
+	curTypeArgs map[string]*types.Type // active generic type arguments binding
+	genericSubst map[string]*types.Type // active type param -> concrete type mapping for body rechecking
 	preludeMod *ModuleInfo
 
 	mod         *ModuleInfo
@@ -377,8 +379,8 @@ func (c *Checker) declareOutOfClassFunc(mi *ModuleInfo, d *ast.FuncDecl) {
 		c.diagAt(d, "cannot implement member of unknown class %q", d.Receiver)
 		return
 	}
-	if td.Kind == "struct" {
-		c.diagAt(d, "struct %q cannot declare methods, constructors or destructors", d.Receiver)
+	if td.Kind == "struct" && d.IsDtor {
+		c.diagAt(d, "struct %q cannot declare a destructor", d.Receiver)
 		return
 	}
 	if td.Kind == "interface" {
@@ -464,6 +466,7 @@ func (c *Checker) declareClass(mi *ModuleInfo, d *ast.ClassDecl) {
 		Mod:          mi,
 		Class:        d,
 		TypeParams:   d.TypeParams,
+		Where:        d.Where,
 		TypeID:       int64(len(c.Info.Classes) + 100),
 		Methods:      map[string][]*FuncInfo{},
 		StaticFields: map[string]*VarInfo{},
@@ -484,16 +487,26 @@ func (c *Checker) declareClass(mi *ModuleInfo, d *ast.ClassDecl) {
 		mi.Exports[d.Name] = &Sym{Kind: SymType, TypeDef: td, Name: d.Name}
 	}
 	if kind == "struct" {
-		if len(d.Methods) > 0 || len(d.Constructors) > 0 || d.Destructor != nil {
-			c.Diag.Errorf(mi.Path, d.Span().Start.Line, d.Span().Start.Col, "struct %q cannot declare methods, constructors or destructors", d.Name)
+		if d.Destructor != nil {
+			c.Diag.Errorf(mi.Path, d.Span().Start.Line, d.Span().Start.Col, "struct %q cannot declare a destructor", d.Name)
 		}
 		if d.BaseClass != nil || len(d.Interfaces) > 0 {
 			c.Diag.Errorf(mi.Path, d.Span().Start.Line, d.Span().Start.Col, "struct %q cannot have inheritance or implement interfaces", d.Name)
+		}
+		for _, m := range d.Methods {
+			if m.Virtual || m.Override || m.Final {
+				c.Diag.Errorf(mi.Path, m.Span().Start.Line, m.Span().Start.Col, "struct %q member function %q cannot be virtual, override or final", d.Name, m.Name)
+			}
 		}
 	}
 	if kind == "interface" {
 		if len(d.Fields) > 0 || len(d.Constructors) > 0 || d.Destructor != nil {
 			c.Diag.Errorf(mi.Path, d.Span().Start.Line, d.Span().Start.Col, "interface %q cannot declare fields, constructors or destructors", d.Name)
+		}
+		for _, m := range d.Methods {
+			if m.Body != nil {
+				c.Diag.Errorf(mi.Path, m.Span().Start.Line, m.Span().Start.Col, "interface %q method %q cannot have a body", d.Name, m.Name)
+			}
 		}
 	}
 	for _, m := range d.Methods {
@@ -653,7 +666,7 @@ func (c *Checker) resolveModuleTypes(mi *ModuleInfo) {
 				}
 				for _, sf := range x.StaticFields {
 					ft := c.resolveTypeRefGeneric(mi, sf.Type, td.TypeParams)
-					vi := &VarInfo{Name: sf.Name, Type: ft, Init: sf.Init, Const: sf.Const, Global: true, Mod: mi, Static: true}
+					vi := &VarInfo{Name: sf.Name, Type: ft, Init: sf.Init, Const: sf.Const, Global: true, Mod: mi, Static: true, Access: sf.Access, Owner: td}
 					td.StaticFields[sf.Name] = vi
 					td.StaticOrd = append(td.StaticOrd, vi)
 					c.Info.StaticVars[sf] = vi
@@ -677,7 +690,7 @@ func (c *Checker) resolveModuleTypes(mi *ModuleInfo) {
 			}
 			for _, sf := range x.StaticFields {
 				ft := c.resolveTypeRefIn(mi, sf.Type)
-				vi := &VarInfo{Name: sf.Name, Type: ft, Init: sf.Init, Const: sf.Const, Global: true, Mod: mi, Static: true}
+				vi := &VarInfo{Name: sf.Name, Type: ft, Init: sf.Init, Const: sf.Const, Global: true, Mod: mi, Static: true, Access: sf.Access, Owner: td}
 				td.StaticFields[sf.Name] = vi
 				td.StaticOrd = append(td.StaticOrd, vi)
 				c.Info.StaticVars[sf] = vi
@@ -697,7 +710,7 @@ func (c *Checker) resolveModuleTypes(mi *ModuleInfo) {
 			if fi := c.Info.Funcs[x]; fi != nil && fi.Decl != nil && fi.Decl != x {
 				continue
 			}
-			c.resolveFuncSig(mi, nil, x, nil)
+			c.resolveFuncSig(mi, nil, x, x.TypeParams)
 		case *ast.VarDecl:
 			vi := mi.Globals[x.Name]
 			if vi == nil {
@@ -806,6 +819,9 @@ func (c *Checker) resolveFuncSig(mi *ModuleInfo, td *TypeDef, d *ast.FuncDecl, t
 		return
 	}
 	c.mod = mi
+	if len(tps) == 0 && len(d.TypeParams) > 0 {
+		tps = d.TypeParams
+	}
 	fi.Params = fi.Params[:0]
 	for _, p := range d.Params {
 		var pt *types.Type
@@ -835,6 +851,12 @@ func (c *Checker) resolveFuncSig(mi *ModuleInfo, td *TypeDef, d *ast.FuncDecl, t
 	} else if len(d.TypeParams) > 0 {
 		if d.ReturnType != nil {
 			fi.Result = c.resolveTypeRefGeneric(mi, d.ReturnType, d.TypeParams)
+		} else {
+			fi.Result = types.Void
+		}
+	} else if len(tps) > 0 {
+		if d.ReturnType != nil {
+			fi.Result = c.resolveTypeRefGeneric(mi, d.ReturnType, tps)
 		} else {
 			fi.Result = types.Void
 		}
@@ -1186,7 +1208,7 @@ func (c *Checker) settleLayouts() {
 			if base == nil {
 				c.Diag.Errorf(td.Mod.Path, td.Class.BaseClass.Span().Start.Line, td.Class.BaseClass.Span().Start.Col, "unknown base type %q", td.Class.BaseClass.Name)
 			} else if base.Kind == "interface" || base.Sem == types.Error {
-				td.Interfaces = append(td.Interfaces, base)
+				c.Diag.Errorf(td.Mod.Path, td.Class.BaseClass.Span().Start.Line, td.Class.BaseClass.Span().Start.Col, "interface %q must be listed after impl:", td.Class.BaseClass.Name)
 			} else if base.Kind != "class" {
 				c.Diag.Errorf(td.Mod.Path, td.Class.BaseClass.Span().Start.Line, td.Class.BaseClass.Span().Start.Col, "base type %q must be a class or interface", td.Class.BaseClass.Name)
 			} else {
@@ -1287,7 +1309,7 @@ func (c *Checker) settleLayouts() {
 		td.AllMethods = all
 	}
 	for _, td := range c.Info.Classes {
-		if td.Kind != "class" || td.Class == nil || len(td.TypeParams) > 0 {
+		if (td.Kind != "class" && td.Kind != "struct") || td.Class == nil || len(td.TypeParams) > 0 {
 			continue
 		}
 		if td.Base != nil {
@@ -1303,19 +1325,85 @@ func (c *Checker) settleLayouts() {
 				}
 			}
 		}
+		if td.Kind != "class" {
+			continue
+		}
 		for _, it := range td.Interfaces {
 			for _, im := range it.OwnMethods {
-				if !c.findMethodInType(td, im.Name) {
-					c.Diag.Errorf(td.Mod.Path, td.Class.Span().Start.Line, td.Class.Span().Start.Col, "class %q does not implement method %q of interface %q", td.Name, im.Name, it.Name)
+				got := c.findMatchingMethod(td, im)
+				if got == nil {
+					if c.findMethodInType(td, im.Name) {
+						c.Diag.Errorf(td.Mod.Path, td.Class.Span().Start.Line, td.Class.Span().Start.Col, "class %q method %q does not match interface %q signature", td.Name, im.Name, it.Name)
+					} else {
+						c.Diag.Errorf(td.Mod.Path, td.Class.Span().Start.Line, td.Class.Span().Start.Col, "class %q does not implement method %q of interface %q", td.Name, im.Name, it.Name)
+					}
 				}
 			}
 		}
 	}
 }
 
+func typeMethods(td *TypeDef) []*FuncInfo {
+	if td == nil {
+		return nil
+	}
+	if len(td.AllMethods) > 0 {
+		return td.AllMethods
+	}
+	return td.OwnMethods
+}
+
 func (c *Checker) findMethodInType(td *TypeDef, name string) bool {
-	for _, m := range td.AllMethods {
+	for _, m := range typeMethods(td) {
 		if m.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func methodSigMatch(got, want *FuncInfo) bool {
+	if got == nil || want == nil {
+		return false
+	}
+	if got.Decl != nil && want.Decl != nil && got.Decl.ConstMethod != want.Decl.ConstMethod {
+		return false
+	}
+	if !types.Equal(got.Result, want.Result) {
+		return false
+	}
+	if len(got.Params) != len(want.Params) {
+		return false
+	}
+	for i := range want.Params {
+		if !types.Equal(got.Params[i].Type, want.Params[i].Type) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Checker) findMatchingMethod(td *TypeDef, want *FuncInfo) *FuncInfo {
+	if td == nil || want == nil {
+		return nil
+	}
+	for _, m := range typeMethods(td) {
+		if m.Name == want.Name && methodSigMatch(m, want) {
+			return m
+		}
+	}
+	return nil
+}
+
+func (c *Checker) typeHasInterface(td *TypeDef, want *TypeDef) bool {
+	if td == nil || want == nil {
+		return false
+	}
+	for _, it := range td.Interfaces {
+		if it == want {
+			return true
+		}
+		if want.Sem != nil && want.Sem.IsError && it.Sem != nil && it.Sem.IsError {
 			return true
 		}
 	}
@@ -1340,7 +1428,7 @@ func (c *Checker) checkModule(mi *ModuleInfo) {
 		c.checkGlobal(g)
 	}
 	for _, td := range c.Info.Classes {
-		if td.Mod != mi || td.Class == nil || len(td.TypeParams) > 0 {
+		if td.Mod != mi || td.Class == nil {
 			continue
 		}
 		c.checkClassBodies(td)
@@ -1384,7 +1472,13 @@ func (c *Checker) checkGlobal(vi *VarInfo) {
 
 func (c *Checker) checkClassBodies(td *TypeDef) {
 	prevType := c.curType
+	prevSubst := c.genericSubst
 	c.curType = td
+	if len(td.TypeParams) > 0 {
+		c.genericSubst = map[string]*types.Type{}
+	} else {
+		c.genericSubst = nil
+	}
 	for _, fi := range td.OwnFields {
 		d := fi.Decl
 		if d == nil || d.Init == nil {
@@ -1427,7 +1521,30 @@ func (c *Checker) checkClassBodies(td *TypeDef) {
 	for _, fn := range fns {
 		c.checkFuncBody(fn)
 	}
+	if td.Class != nil && len(td.Class.Inits) > 0 {
+		for _, ib := range td.Class.Inits {
+			if ib == nil || ib.Body == nil {
+				continue
+			}
+			c.pushBlock(true)
+			if td.Sem != nil {
+				vi := c.declareLocal("this", td.Sem, nil, false)
+				if vi != nil {
+					vi.IsThis = true
+				}
+				c.thisVar = vi
+			}
+			c.inInit = true
+			for _, st := range ib.Body.Stmts {
+				c.checkStmt(st)
+			}
+			c.thisVar = nil
+			c.inInit = false
+			c.popBlock()
+		}
+	}
 	c.curType = prevType
+	c.genericSubst = prevSubst
 }
 
 // ---------------------------------------------------------------------------
@@ -1616,28 +1733,53 @@ func (c *Checker) implements(got, want *types.Type) bool {
 		return true
 	}
 	if want.Kind == types.KindInterface && want.IsError {
+		if got.Kind == types.KindInterface && got.IsError {
+			return true
+		}
 		td := c.typeDefOf(got)
-		if td == nil {
+		if td == nil || td.Kind != "class" {
 			return false
 		}
-		for _, it := range td.Interfaces {
-			if it.Sem != nil && it.Sem.IsError {
-				return true
+		errTD := c.builtinTypes["error"]
+		if !c.typeHasInterface(td, errTD) {
+			return false
+		}
+		if errTD == nil {
+			return true
+		}
+		for _, im := range errTD.OwnMethods {
+			if c.findMatchingMethod(td, im) == nil {
+				return false
 			}
 		}
-		return c.findMethodInHierarchy(td, "code", nil) != nil && c.findMethodInHierarchy(td, "message", nil) != nil
+		return true
 	}
 	if want.Kind == types.KindInterface {
 		wt := c.typeDefOf(want)
 		if wt == nil {
 			return false
 		}
+		if got.Kind == types.KindInterface {
+			gt := c.typeDefOf(got)
+			if gt == nil {
+				return false
+			}
+			for _, im := range wt.OwnMethods {
+				if c.findMatchingMethod(gt, im) == nil {
+					return false
+				}
+			}
+			return true
+		}
 		gt := c.typeDefOf(got)
-		if gt == nil {
+		if gt == nil || gt.Kind != "class" {
+			return false
+		}
+		if !c.typeHasInterface(gt, wt) {
 			return false
 		}
 		for _, im := range wt.OwnMethods {
-			if c.findMethodInHierarchy(gt, im.Name, nil) == nil {
+			if c.findMatchingMethod(gt, im) == nil {
 				return false
 			}
 		}

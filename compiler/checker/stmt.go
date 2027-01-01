@@ -808,7 +808,7 @@ func (c *Checker) checkFuncBody(fn *FuncInfo) {
 		if c.typeParams == nil {
 			c.typeParams = map[string]*types.Type{}
 			for _, tp := range fn.Decl.TypeParams {
-				c.typeParams[tp.Name] = types.Unknown
+				c.typeParams[tp.Name] = &types.Type{Kind: types.KindUnknown, Name: "#" + tp.Name}
 			}
 			c.checkFuncBodyInner(fn)
 			delete(c.typeParams, "__placeholder")
@@ -832,7 +832,20 @@ func (c *Checker) checkFuncBodyInner(fn *FuncInfo) {
 	savedThis := c.thisVar
 	savedType := c.curType
 	savedInit := c.inInit
+	savedTP := c.typeParams
 	c.curFunc = fn
+	// Inside a generic class body, type parameters resolve as placeholders so
+	// methods can be type-checked without being flagged as unknown types.
+	if fn.Receiver != nil && len(fn.Receiver.TypeParams) > 0 {
+		if c.typeParams == nil {
+			c.typeParams = map[string]*types.Type{}
+		}
+		for _, tp := range fn.Receiver.TypeParams {
+			if _, exists := c.typeParams[tp.Name]; !exists {
+				c.typeParams[tp.Name] = &types.Type{Kind: types.KindUnknown, Name: "#" + tp.Name}
+			}
+		}
+	}
 	c.asyncOK = fn.IsAsync
 	c.deferCount = 0
 	c.loop = 0
@@ -895,6 +908,7 @@ func (c *Checker) checkFuncBodyInner(fn *FuncInfo) {
 	c.thisVar = savedThis
 	c.curType = savedType
 	c.inInit = savedInit
+	c.typeParams = savedTP
 }
 
 func (c *Checker) checkCtorInitList(fn *FuncInfo) {

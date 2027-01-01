@@ -1,0 +1,9 @@
+// 4.6 字符串方法链式调用
+void main() {
+    auto s = "  Hello World  "
+        .trim()
+        .to_lower()
+        .replace("world", "xmcpp");
+
+    println(s);                           // "hello xmcpp"
+}

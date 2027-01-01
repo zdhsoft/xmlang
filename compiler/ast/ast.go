@@ -221,6 +221,7 @@ type ClassDecl struct {
 	Constructors []*FuncDecl
 	Destructor   *FuncDecl
 	StaticFields []*FieldDecl
+	Inits        []*InitBlock
 	Access       string
 	Export       bool
 	Final        bool
@@ -232,6 +233,15 @@ type ClassDecl struct {
 }
 
 func (*ClassDecl) declNode() {}
+
+// InitBlock is an instance initializer that runs after field initialization
+// and before a constructor body.
+type InitBlock struct {
+	Base
+	Body *BlockStmt
+}
+
+func (*InitBlock) declNode() {}
 
 type ExportItem struct {
 	Name  string
@@ -745,6 +755,11 @@ func Walk(n Node, fn func(Node) bool) {
 		}
 		if x.Destructor != nil {
 			Walk(x.Destructor, fn)
+		}
+		for _, ib := range x.Inits {
+			if ib != nil && ib.Body != nil {
+				Walk(ib.Body, fn)
+			}
 		}
 	case *FieldDecl:
 		if x.Type != nil {

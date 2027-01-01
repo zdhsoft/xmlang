@@ -1,0 +1,39 @@
+// 5.4 语句块跳出 out
+void example() {
+    println("start");
+    {
+        println("in block");
+        out;
+        println("never reached");
+    }
+    println("end");                       // 会执行
+}
+
+void nested(bool condition) {
+    println("outer");
+    {
+        if (condition) {
+            out;                          // 只跳出内层
+        }
+        println("inner");
+    }
+    println("still in outer");
+}
+
+void labeled(bool need_exit_all) {
+    outer: {
+        inner: {
+            if (need_exit_all) {
+                out outer;                // 跳出指定标签的块
+            }
+            out;                          // 跳出 inner
+        }
+        println("after inner");
+    }
+}
+
+void main() {
+    example();
+    nested(true);
+    labeled(true);
+}

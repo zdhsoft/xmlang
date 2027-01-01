@@ -202,3 +202,157 @@ void main() {
 		t.Fatalf("unexpected diagnostics:\n%s", list.String())
 	}
 }
+
+func TestAccessControlClassMembers(t *testing.T) {
+	src := `class Box {
+public:
+    Box(i32 v) : secret(v) {}
+    i32 get() { return secret; }
+protected:
+    i32 prot;
+private:
+    i32 secret;
+};
+
+class Sub : Box {
+public:
+    Sub(i32 v) : Box(v) {}
+    i32 get_prot() { return prot; }
+};
+
+void main() {
+    auto b = Box(1);
+    println(b.get());
+    println(b.secret);
+    println(b.prot);
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if !list.HasErrors() {
+		t.Fatalf("expected access control diagnostics, got none")
+	}
+	msgs := list.String()
+	if !strings.Contains(msgs, "cannot access private field") || !strings.Contains(msgs, "cannot access protected field") {
+		t.Fatalf("expected private and protected diagnostics, got:\n%s", msgs)
+	}
+}
+
+func TestAccessControlProtectedAllowedInDerived(t *testing.T) {
+	src := `class Base {
+protected:
+    i32 prot;
+    Base(i32 v) : prot(v) {}
+public:
+    Base() : prot(0) {}
+};
+
+class Sub : Base {
+public:
+    Sub() : Base(5) {}
+    i32 get_prot() { return prot; }
+};
+
+void main() {
+    auto s = Sub();
+    println(s.get_prot());
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if list.HasErrors() {
+		t.Fatalf("unexpected diagnostics:\n%s", list.String())
+	}
+}
+
+func TestInterfaceImplAndSignature(t *testing.T) {
+	ok := `interface Drawable {
+    void draw();
+    f64 area() const;
+};
+class Circle impl: Drawable {
+public:
+    void draw() {}
+    f64 area() const { return 1.0; }
+};
+class ColoredCircle : Circle {};
+void render(Drawable d) { d.draw(); }
+void main() {
+    Drawable d = Circle();
+    render(d);
+    Drawable e = ColoredCircle();
+    render(e);
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": ok}, "main.xmcpp")
+	if list.HasErrors() {
+		t.Fatalf("unexpected diagnostics:\n%s", list.String())
+	}
+
+	missingImpl := `interface Drawable { void draw(); };
+class Circle {
+public:
+    void draw() {}
+};
+void main() {
+    Drawable d = Circle();
+}
+`
+	list = checkSource(t, map[string]string{"main.xmcpp": missingImpl}, "main.xmcpp")
+	assertDiag(t, list, "does not implement interface")
+
+	badSig := `interface Drawable { f64 area() const; };
+class Circle impl: Drawable {
+public:
+    f64 area() { return 1.0; }
+};
+void main() {}
+`
+	list = checkSource(t, map[string]string{"main.xmcpp": badSig}, "main.xmcpp")
+	assertDiag(t, list, "does not match interface")
+}
+
+func TestErrorRequiresImpl(t *testing.T) {
+	ok := `class MyError impl: error {
+public:
+    i32 code() { return 1; }
+    string message() { return "x"; }
+};
+void main() {
+    error e = MyError();
+    println(e.message());
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": ok}, "main.xmcpp")
+	if list.HasErrors() {
+		t.Fatalf("unexpected diagnostics:\n%s", list.String())
+	}
+
+	structural := `class MyError {
+public:
+    i32 code() { return 1; }
+    string message() { return "x"; }
+};
+void main() {
+    error e = MyError();
+}
+`
+	list = checkSource(t, map[string]string{"main.xmcpp": structural}, "main.xmcpp")
+	assertDiag(t, list, "does not implement interface")
+}
+
+func TestAccessControlPrivateCtor(t *testing.T) {
+	src := `class Singleton {
+private:
+    Singleton() {}
+public:
+    static Singleton make() { return Singleton(); }
+};
+
+void main() {
+    auto s = Singleton();
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if !list.HasErrors() || !strings.Contains(list.String(), "cannot access private constructor") {
+		t.Fatalf("expected private constructor diagnostic, got:\n%s", list.String())
+	}
+}

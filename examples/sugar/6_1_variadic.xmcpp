@@ -1,0 +1,29 @@
+// 6.1 可变参数
+void log(string level, ...args) {
+    // args 为 vector<unknown>
+    println(level);
+    for (auto a : args) {
+        println(a);
+    }
+}
+
+i32 sum(...nums) {
+    // 若所有实参都是 i32，则 nums 为 vector<i32>；
+    // 否则为 vector<unknown>
+    i32 total = 0;
+    for (auto n : nums) {
+        total += n;
+    }
+    return total;
+}
+
+void main() {
+    log("info", "hello", 42, 3.14);
+
+    auto s = sum(1, 2, 3, 4);             // 10
+    println(s);
+
+    auto v = vector<i32>{1, 2, 3};
+    auto t = sum(...v);                   // 结合扩展运算符展开传入
+    println(t);                           // 6
+}

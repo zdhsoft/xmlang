@@ -1,0 +1,15 @@
+// 2.6 空值判断简写
+void check(string user, error err) {
+    if (err) {                      // 等价于 if (err != nil)
+        println("error: " + err.message());
+    }
+
+    if (!user) {                    // 等价于 if (user == nil)
+        println("no user");
+    }
+}
+
+void main() {
+    check(nil, nil);
+    check("alice", nil);
+}

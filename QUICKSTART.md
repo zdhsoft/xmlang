@@ -1,60 +1,36 @@
-# 快速开始（给 Cursor 用）
+# 快速开始
 
-## 1. 创建项目
+当前仓库已经包含可用的 Go 编译器、默认库 `langlib/` 和示例程序。完整说明见根目录 [`README.md`](README.md)。
 
-```bash
-mkdir xmcpp && cd xmcpp
-```
+## 1. 环境
 
-把本目录下所有文件复制进去。
+- Go 1.22 及以上
+- Clang / LLVM（macOS 推荐 Homebrew LLVM）
 
-## 2. 初始化 Go 模块
+## 2. 生成编译器
 
-```bash
-go mod init github.com/yourname/xmcpp
-```
-
-## 3. 创建编译器骨架
+在仓库根目录执行：
 
 ```bash
-mkdir -p compiler/cmd/xmcpp
-mkdir -p compiler/{lexer,parser,ast,checker,codegen,runtime,driver}
+go build ./compiler/...
+go build -o dist/xmcpp ./compiler/cmd/xmcpp
+./dist/xmcpp --version
 ```
 
-## 4. 最小 main.go
-
-创建 `compiler/cmd/xmcpp/main.go`：
-
-```go
-package main
-
-import (
-    "fmt"
-    "os"
-)
-
-func main() {
-    if len(os.Args) < 2 {
-        fmt.Println("xmcpp - xmcpp compiler")
-        fmt.Println("Usage: xmcpp <file.xmcpp>")
-        os.Exit(1)
-    }
-    fmt.Println("TODO: compile", os.Args[1])
-}
-```
-
-## 5. 构建
+## 3. 运行示例
 
 ```bash
-cd compiler && go build -o ../dist/xmcpp ./cmd/xmcpp
+./dist/xmcpp examples/hello.xmcpp
+./dist/xmcpp run examples/hello.xmcpp
+./dist/xmcpp build examples/hello.xmcpp
+./dist/xmcpp check examples/hello.xmcpp
 ```
 
-## 6. 下一步
+## 4. 文档
 
-按照 `docs/implementation-plan.md` 从 Phase 1（Lexer）开始实现。
-
-参考文档：
-- `docs/architecture.md` - 架构
-- `docs/requirements.md` - 完整需求
-- `docs/language-overview.md` - 语言概览
-- `examples/hello.xmcpp` - 目标示例
+- [`docs/language-spec.md`](docs/language-spec.md) — 语言规范
+- [`docs/requirements.md`](docs/requirements.md) — 需求
+- [`docs/syntactic-sugar.md`](docs/syntactic-sugar.md) — 语法糖
+- [`docs/architecture.md`](docs/architecture.md) — 编译器架构
+- [`docs/implementation-plan.md`](docs/implementation-plan.md) — 实现计划
+- [`langlib/README.md`](langlib/README.md) — 默认库

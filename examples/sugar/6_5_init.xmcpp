@@ -1,0 +1,32 @@
+// 6.5 init 初始化块
+class Counter {
+public:
+    i32 value = 0;
+
+    init {
+        if (value < 0) {
+            value = 0;
+        }
+    }
+
+    Counter(i32 v) : value(v) {}
+};
+
+struct Point {
+    f64 x;
+    f64 y;
+
+    init {
+        // 聚合初始化给字段赋值后执行
+        if (x < 0.0) {
+            x = 0.0;
+        }
+    }
+};
+
+void main() {
+    auto c = Counter(-3);                 // init 把负值纠正为 0
+    auto p = Point{-1.0, 2.0};            // 先写入 x/y，再执行 init
+    println(c.value);
+    println(p.x);
+}

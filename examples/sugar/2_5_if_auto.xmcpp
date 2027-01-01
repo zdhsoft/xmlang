@@ -1,0 +1,12 @@
+// 2.5 if 条件声明
+void main() {
+    optional<i32> o = optional<i32>{42};
+    if (auto n = o) {               // n 是解包后的 i32
+        println(n);
+    }
+
+    unknown x = "hello";
+    if (auto s = x.as<string>()) {  // 类型匹配时进入分支
+        println(s);
+    }
+}

@@ -4,7 +4,7 @@
 
 第一版用 **Go** 实现一个最小可用编译器，能编译并运行简单程序。后续逐步完善，最终用 xmcpp 自举。语言规范见 `language-spec.md`，需求见 `requirements.md`，架构见 `architecture.md`，语法糖脱糖规则见 `syntactic-sugar.md`。
 
-> 当前状态（2027-01-01）：Phase 0-6 的主链路（预处理 → 词法/语法 → 类型检查 → LLVM IR → clang 链接 → 直接运行 / REPL）已打通；`examples/hello.xmcpp`、`examples/fibonacci.xmcpp`、`examples/console.xmcpp` 均可编译运行，`xmcpp repl` 与 TTY 下直接运行 `xmcpp` 可用，`go test ./compiler/...` 通过（含 `compiler/repl/repl_test.go`、checker/parser/loader/preprocess 测试）。已核实的缺口与审核修复记录见 Phase 3、Phase 4 与 Phase 6 备注。
+> 当前状态（2027-01-01）：Phase 0-6 主链路已打通；`go test ./compiler/...` 通过。已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口实现与旧写法报错、`init` 块与构造顺序、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链修复。
 
 ---
 
@@ -43,7 +43,7 @@
 - [x] 函数声明（重载、可变参数、函数引用/成员函数引用）
 - [x] 变量声明（`auto`、`const`、解构 `auto [a, b]` / `auto {x, y}`；不支持 `:=`）
 - [x] 语句：`if`/`else`、`while`、`do-while`、传统 `for`、范围 `for`、`switch`、`break`/`continue`、`out`/`out label`、`return`、`defer`、`try`/`catch`/`finally`/`throw`
-- [x] 声明：`struct`、`class`（构造/析构/访问控制/单继承/接口）、`interface`、`enum`、类型别名
+- [x] 声明：`struct`、`class`（构造/析构/访问控制/单继承/`impl:` 接口）、`interface`、`enum`、类型别名、`init` 块、`struct` 方法与构造
 - [x] 类外成员定义：`ReturnType Class::method(...)`、`Class::Class(...)`、`Class::~Class()`、`ReturnType Class::operator+(...)`
 - [x] 泛型语法与 `where` 约束
 - [x] `async`/`await`/`yield`、`Promise`
@@ -61,9 +61,11 @@
 - [x] 基本类型检查、`auto` 推导（`:=` 不支持）
 - [x] 函数调用检查与重载决议
 - [x] 真值规则（数值不可隐式转 `bool`；引用/指针/接口/`optional` 判空）
-- [ ] 访问控制（`public`/`protected`/`private`）与 `struct`/`class`/`interface` 规则检查
-  - 已检查：`struct` 不能声明方法/构造/析构或继承/实现接口；`interface` 不能声明字段/构造/析构
-  - 待补：成员访问权限（`private`/`protected`）尚未在 checker 中强制执行
+- [x] 访问控制（`public`/`protected`/`private`）与 `struct`/`class`/`interface` 规则检查
+  - `struct` 允许 public 方法/构造/`init`，拒绝访问标签、析构、派生和 `impl:`；方法非虚
+  - `class` 单继承；接口只通过 `impl:` 实现，并按完整签名检查方法
+  - 派生类继承基类已实现的接口；`error` 必须 `impl: error`
+  - `interface` 不能声明字段/构造/析构/方法体
 - [x] `const` 不可修改、`#const` 不可重定义
 - [x] 多返回值与解构 arity 检查
 - [ ] 泛型实例化收集与约束检查（`Equatable`/`Comparable`/`Hashable`/`Numeric`）
@@ -119,6 +121,7 @@ void main() {
 
 - [x] 1. 更多控制流（`for`、`while`、`switch`、范围 `for`、`out`、块级 `break`）；已用统一 `ctrlScope` 区分 block/loop/loop_body/switch
 - [x] 2. 结构体、类（构造/析构/单继承）、接口多实现；补充类外成员函数/构造/析构/运算符重载实现
+  - `struct` 可有 public 方法/构造/`init`；接口通过 `impl:` 实现
 - [x] 3. `import` / `export` / 模块解析与多入口构建（`checkMain` 检测多 `main`；`build` 支持逐文件构建）
 - [x] 4. 字符串方法、容器 API 与 `decimal`：字符串方法/容器 API 可用；`decimal` 运行时与 `decimal a = 1.5;`、`decimal` 算术已可用（原 codegen 浮点字面量误把 `double` 转 `ptr` 的缺陷已修复）
 - [ ] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()`、`if (auto x = opt)`、`optional<i32>`/`optional<string>?.length()` 与 `??` 组合已可用；`optional<struct>` 的 `?.field` 仍会生成 IR 类型不匹配（`store ptr %i32`）
@@ -154,6 +157,36 @@ void main() {
 
 ---
 
+## 语法补充（已落地）
+
+文档与编译器已按 2027-01-01 语法补充对齐；审核后补齐的口径见下列检查项。
+
+### 文档
+
+- [x] `language-spec.md`：真别名、`struct` 新规则、`impl:`、接口契约检查与接口类型变量/参数/返回值/字段、`init`、关键字 `impl`/`init`
+- [x] `requirements.md`、`language-overview.md`、`syntactic-sugar.md`、`architecture.md`、`README.md`
+- [x] 审核口径：`error` 必须 `impl: error`；派生类继承基类接口；接口方法按完整签名匹配；`struct` 声明构造函数后不再使用聚合初始化；通过接口类型调用转到实现类方法
+
+### 编译器
+
+- [x] 词法：增加关键字 `impl`、`init`
+- [x] 语法：解析 `type Name = T`、`class Name : Base` / `class Name impl: I` / `class Name : Base impl: I1, I2`、`struct`/`class` 体内 `init { ... }`、`struct` 方法与构造
+- [x] 明确拒绝旧接口写法：`class Circle : Drawable`、`class Circle : Base, Drawable`
+- [x] 类型检查：别名与底层类型等同；`struct` 成员全 public、禁止访问标签、方法非虚、禁止派生和 `impl:`；`class` 单继承 + `impl:` 必须实现全部接口方法；接口无方法体；接口类型可用于变量、参数、返回值和字段；`error` 必须 `impl: error`
+- [x] 构造顺序：基类构造 → 字段初始化/初始化列表 → `init` 块（声明顺序）→ 构造函数体；无构造函数的 `struct` 聚合初始化后也执行 `init`
+- [x] 代码生成：`struct` 方法静态派发；`init` 插入构造路径；别名不生成新类型
+- [x] 更新 `langlib/std/error.xmcpp` 等为 `class Error impl: error`
+- [x] 更新 parser/checker 测试与 VS Code 关键字/内置说明
+
+**验收**：
+- `type UserId = i64; UserId x = 1; i64 y = x;` 通过，且重载不把 `UserId` 当成新类型
+- `struct Point { f64 x; f64 y; f64 length_sq() const { return x * x + y * y; } };` 可调用方法
+- `class Child : Base impl: IColor, ICapture {}` 可解析和检查；缺接口方法报错；`class Child : IColor` 报错
+- `Drawable d = Circle{2.0}; void render(Drawable d);` 可通过类型检查并调用接口方法
+- 带 `init` 的 `class`/`struct` 在构造函数体之前执行 `init`
+
+---
+
 ## Phase 7：自举准备（远期）
 
 - 用 xmcpp 重写部分编译器模块
@@ -168,7 +201,7 @@ void main() {
 | M1 | Hello World 能运行 | 2-3 周 |
 | M2 | 支持函数、变量、基本控制流、枚举/switch、语法糖 | +2 周 |
 | M3 | 支持 import、多文件与多入口构建 | +2 周 |
-| M4 | 支持类、结构体、接口、泛型基础 | +3 周 |
+| M4 | 支持类、结构体、接口、泛型基础；含真别名、`impl:`、`struct` 方法与 `init` | +3 周 |
 | M5 | 标准库、反射/装饰器/tag、编译开关完整支持 | +3 周 |
 | M6 | 并发运行时与 Promise | +3 周 |
 | M7 | 可用的 REPL 与工具链 | +2 周 |

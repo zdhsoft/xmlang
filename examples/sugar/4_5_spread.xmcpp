@@ -1,0 +1,19 @@
+// 4.5 扩展运算符 ...
+i32 sum(...nums) {
+    i32 total = 0;
+    for (auto n : nums) {
+        total += n;
+    }
+    return total;
+}
+
+void main() {
+    auto v1 = vector<i32>{1, 2, 3};
+    auto v2 = vector<i32>{...v1, 4, 5};   // {1, 2, 3, 4, 5}
+
+    println(v2.size());                   // 5
+    println(v2[4]);                       // 5
+
+    auto t = sum(...v1);                  // 结合可变参数展开传入
+    println(t);                           // 6
+}

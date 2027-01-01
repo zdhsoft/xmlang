@@ -1,0 +1,24 @@
+// 7.1 枚举 .name()
+enum Color {
+    Red,
+    Green,
+    Blue
+};
+
+void main() {
+    Color c = Color.Red;
+
+    string enum_name = c.name();          // "Red"
+    string type_name = Color.name();      // "Color"
+
+    println(enum_name);
+    println(type_name);
+
+    auto info = reflect(Color);
+    println(info.name());
+
+    for (auto member : info.members()) {
+        println(member.name());
+        println(member.value());
+    }
+}

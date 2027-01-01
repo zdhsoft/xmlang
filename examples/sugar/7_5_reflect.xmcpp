@@ -1,0 +1,43 @@
+// 7.5 反射 API
+struct Point {
+    f64 x;
+    f64 y;
+};
+
+class Counter {
+public:
+    Counter(i32 v) : value(v) {}
+    i32 get() { return value; }
+    void add(i32 n) { value += n; }
+private:
+    i32 value;
+};
+
+void main() {
+    auto p = Point{1.0, 2.0};
+    auto info = reflect(p);
+
+    println(info.name());                 // "Point"
+    println(info.is_struct());            // true
+    println(info.field_count());          // 2
+
+    for (auto field : info.fields()) {
+        println(field.name());            // "x", "y"
+        println(field.type().name());     // "f64"
+    }
+
+    auto x_field = info.field("x");
+    println(x_field.get<f64>());          // 1.0
+    x_field.set(10.0);
+    println(p.x);                         // 10.0
+
+    auto c = Counter(0);
+    auto cinfo = reflect(c);
+
+    for (auto m : cinfo.methods()) {
+        println(m.name());
+    }
+
+    cinfo.call("add", 5);
+    println(cinfo.call<i32>("get"));      // 5
+}

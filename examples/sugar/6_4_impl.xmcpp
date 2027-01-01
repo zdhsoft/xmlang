@@ -1,0 +1,42 @@
+// 6.4 用 impl: 实现接口
+interface Drawable {
+    void draw();
+};
+
+interface Printable {
+    string to_string();
+};
+
+class Shape {
+public:
+    virtual f64 area() const { return 0.0; }
+};
+
+class Circle : Shape impl: Drawable, Printable {
+public:
+    Circle(f64 r) : Shape(), r(r) {}
+
+    void draw() override { println("circle"); }
+    f64 area() const override { return 3.14159 * r * r; }
+    string to_string() override { return "circle"; }
+
+private:
+    f64 r;
+};
+
+class ColoredCircle : Circle {            // 继承基类已实现的接口
+public:
+    ColoredCircle(f64 r) : Circle(r) {}
+};
+
+void render(Drawable d) {                 // 接口类型作参数
+    d.draw();
+}
+
+void main() {
+    Drawable d = Circle(2.0);             // 接口类型作变量
+    render(d);
+
+    Printable p = ColoredCircle(1.0);     // 派生类自动获得 Printable
+    println(p.to_string());
+}

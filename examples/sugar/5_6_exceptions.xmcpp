@@ -1,0 +1,49 @@
+// 5.6 try / catch / finally / throw 与 catch (...)
+class MyError {
+public:
+    string message;
+    MyError(string msg) : message(msg) {}
+};
+
+class FileError impl: error {
+public:
+    i32 err_code;
+    string msg;
+    FileError(i32 c, string m) : err_code(c), msg(m) {}
+    i32 code() override { return err_code; }
+    string message() override { return msg; }
+};
+
+void risky() {
+    throw MyError("something went wrong");
+}
+
+void open_file(string path) {
+    if (path == "") {
+        throw FileError(404, "path is empty");
+    }
+}
+
+void main() {
+    try {
+        risky();
+        println("no error");
+    }
+    catch (MyError e) {
+        println("caught: " + e.message);
+    }
+    catch (...) {
+        println("unknown error");
+    }
+
+    try {
+        open_file("");
+    }
+    catch (error e) {
+        println(e.code());                // 404
+        println(e.message());             // "path is empty"
+    }
+    finally {
+        println("cleanup");               // 正常返回、return 或异常时都会执行
+    }
+}

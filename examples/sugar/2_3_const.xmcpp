@@ -1,0 +1,20 @@
+// 2.3 常量 const
+enum Color {
+    Red,
+    Green,
+    Blue
+};
+
+const i32 MAX_SIZE = 100;
+const string APP_NAME = "xmcpp";
+const f64 PI = 3.141592653589793;
+const Color DEFAULT_COLOR = Color.Blue;
+
+void main() {
+    println(APP_NAME);
+    println(MAX_SIZE);
+    println(PI);
+    println(DEFAULT_COLOR.name());
+    println(nameof(MAX_SIZE));
+    // MAX_SIZE = 200;              // 编译错误：const 不可修改
+}

@@ -1,4 +1,4 @@
-# xmcpp Language Specification (Draft v0.2)
+# xmcpp Language Specification (Draft v0.3)
 
 **xmcpp**（仓库名 **xmlang**）是一门现代、无头文件、无通用宏的 C++ 方言，直接生成 LLVM IR。本规范是语言的规范性说明；需求与实现计划见 `requirements.md`、`architecture.md`、`implementation-plan.md`。
 
@@ -43,6 +43,7 @@ array vector map set optional unknown error nil true false
 if else while do for switch case default break continue out return
 defer try catch finally throw
 this super static public protected private override virtual final
+impl init
 operator where async await Promise yield
 reflect nameof
 ```
@@ -110,9 +111,18 @@ From highest to lowest precedence:
 ```xmcpp
 type UserId = i64;
 export type Name = string;
+type PointList = vector<Point>;
+type Id = UserId;                 // alias of an alias
 ```
 
-A type alias introduces another name for an existing type; it does not create a distinct type. Generic aliases are not supported in v0.2.
+A type alias is a **true alias**, following C++ `using` / `typedef` semantics:
+
+- The alias and the underlying type are the **same type**. `UserId` and `i64` are interchangeable in declarations, assignments, overload resolution, conversions, and generic instantiation.
+- An alias does **not** create a new distinct type. This differs from Go, where `type UserId i64` is a new named type.
+- Aliases cannot add methods, constructors, or operators of their own; those belong to the underlying type.
+- Aliases may name builtin types, containers, `struct`, `class`, `interface`, `enum`, pointers, and other aliases.
+- Alias cycles (`type A = B; type B = A;`) are compile-time errors.
+- Generic aliases (`type Vec<T> = vector<T>`) are not supported in v0.2.
 
 ## 3. Modules and Imports
 
@@ -850,21 +860,45 @@ See §5.7 and §5.8.
 
 ### 8.1 struct
 
-- `struct` contains **only data members**; all members are public.
-- `struct` cannot contain methods, constructors, destructors, or inheritance; use `class` for those.
-- `struct` supports generics (`struct Box<T> { T value; };`).
-- Construction uses aggregate initialization: `Point{1.0, 2.0}` or `Point p = {1.0, 2.0};`.
+- `struct` may contain data members, member functions, constructors, `static` members, and `init` blocks.
+- **All** data members and member functions are `public`. Access-control labels (`public:` / `protected:` / `private:`) are not allowed.
+- `struct` does **not** support inheritance or interface implementation (`:` and `impl:` are compile-time errors). Use `class` for those.
+- Member functions of a `struct` are **not virtual**. `virtual`, `override`, and `final` are not allowed on `struct` members. Calls are statically dispatched.
+- `struct` supports generics / templates (`struct Box<T> { T value; T get() { return value; } };`).
+- If no constructor is declared, construction uses aggregate initialization: `Point{1.0, 2.0}` or `Point p = {1.0, 2.0};`.
+- If a constructor is declared, `Point(args)` and `Point{args}` call that constructor. Constructors may be overloaded.
+- Once a `struct` declares any constructor, aggregate field-order initialization is no longer used. `Point{args}` must match a constructor; leftover field-by-field brace initialization is a compile-time error.
+- `struct` has no destructor.
+- Member functions may be defined inside the `struct` or out of line in the same source file (`f64 Point::length_sq() const { ... }`), with the same rules as class out-of-class definitions (§8.2).
 - `struct` objects are heap-allocated reference types (see §13.2): copying a struct variable copies the reference handle.
 
 ```xmcpp
 struct Point {
     f64 x;
     f64 y;
+
+    init {
+        // runs after aggregate field assignment; this struct has no constructor
+    }
+
+    f64 length_sq() const {
+        return x * x + y * y;
+    }
+
+    static Point origin() {
+        return Point{0.0, 0.0};
+    }
+};
+
+struct Box<T> {
+    T value;
+    T get() { return value; }
 };
 
 void main() {
     auto p = Point{1.0, 2.0};
     println(p.x);
+    println(p.length_sq());
 }
 ```
 
@@ -873,6 +907,8 @@ void main() {
 - `class` contains data members and member functions.
 - Default access is `private`; use `public:`, `protected:`, `private:` sections.
 - All member functions are virtual by default; `virtual` may be omitted.
+- A class implements interfaces with `impl:` (see §8.5), not by listing interfaces after `:`.
+- `class` and `struct` may declare `init` blocks; they run before constructor bodies (see §8.6).
 - Constructors:
 
 ```xmcpp
@@ -930,9 +966,10 @@ Rules:
 
 ### 8.3 Access Control, this, static, and const
 
+- Access control applies to `class`. `struct` members are always public and cannot use access labels.
 - `public`: accessible anywhere; `protected`: accessible in the class and derived classes; `private`: accessible only within the class.
-- `this` is a pointer to the current object (`this->field`, `this->method()`); inside a method, `this->` may be omitted.
-- `static` members/methods belong to the type, not an instance: `static i32 count = 0;`, `static i32 get_count() { return count; }`. Static methods have no `this`.
+- `this` is a pointer to the current object (`this->field`, `this->method()`); inside a method, `this->` may be omitted. `struct` methods also have `this`.
+- `static` members/methods belong to the type, not an instance: `static i32 count = 0;`, `static i32 get_count() { return count; }`. Static methods have no `this`. `struct` may also declare `static` members.
 - A member function marked `const` (e.g. `i32 get() const`) cannot modify fields and can be called on a `const` reference/pointer.
 - Interfaces and reflection may access private members only through their documented mechanisms; normal code must respect access control.
 
@@ -968,12 +1005,13 @@ void main() {
 
 Rules:
 
-- Single class inheritance: `class Derived : Base { ... }`.
+- Single class inheritance: `class Derived : Base { ... }`. The name after `:` must be a class, not an interface.
 - Base constructor is invoked in the derived initializer list: `Derived(...) : Base(args), field(...) {}`.
 - `super.method(...)` calls the base-class implementation; `super` refers to the base subobject.
-- All member functions are virtual by default; `override` is optional but recommended; `final` on a method prevents overriding and `final` on a class prevents inheritance.
+- All **class** member functions are virtual by default; `override` is optional but recommended; `final` on a method prevents overriding and `final` on a class prevents inheritance.
 - Dynamic dispatch is used when calling through a base reference.
-- Multiple class inheritance is not supported; multiple interface implementation is supported.
+- Multiple class inheritance is not supported; multiple interface implementation is supported via `impl:`.
+- `struct` member functions are not virtual and `struct` cannot inherit.
 - Abstract classes/methods are not supported in v0.2; use interfaces to express abstract contracts.
 
 ### 8.5 Interfaces
@@ -988,7 +1026,7 @@ interface Printable {
     string to_string();
 };
 
-class Circle : Drawable, Printable {
+class Circle impl: Drawable, Printable {
 public:
     Circle(f64 r) : r(r) {}
 
@@ -1000,19 +1038,84 @@ private:
     f64 r;
 };
 
-void render(Drawable d) {
+class ColoredCircle : Circle {     // inherits Circle's Drawable and Printable
+public:
+    ColoredCircle(f64 r) : Circle(r) {}
+};
+
+void render(Drawable d) {          // interface type as a parameter
     d.draw();
     println(d.area());
+}
+
+void main() {
+    Drawable d = Circle{2.0};      // interface type as a variable
+    render(d);
 }
 ```
 
 Rules:
 
-- An `interface` declares methods only (no data members, no constructors); all methods are public and pure virtual.
-- A class implements one or more interfaces by listing them after `:` and implementing all methods. `struct` cannot implement interfaces.
-- Interface values hold a reference to the concrete object plus type information for dynamic dispatch.
-- A class may implement multiple interfaces. Interface values are reference types.
-- The built-in `error` interface is defined in §10.1.
+- The purpose of an `interface` is to let the **compiler check** that a class implements every method declared by that interface.
+- An `interface` declares method signatures only: no data members, no constructors, no method bodies, and no default implementations. The interface declaration itself does not emit method implementations.
+- All interface methods are public.
+- A class implements one or more interfaces with `impl:` and must implement all listed methods:
+  - interfaces only: `class Circle impl: Drawable, Printable { ... }`
+  - inheritance plus interfaces: `class a : parentClass impl: IColor, ICapture { ... }`
+- A derived class automatically implements every interface implemented by its base class. Re-listing an inherited interface in `impl:` is allowed but not required.
+- Methods inherited from a base class count as implementations of the required interface methods.
+- A matching method must have the same name, the same parameter types in order, the same return type, and the same `const` qualifier. A missing method or a signature mismatch is a compile-time error.
+- `:` is reserved for **single class inheritance**. Listing interfaces after `:` (`class Circle : Drawable`) is a compile-time error.
+- `struct` cannot implement interfaces and cannot be stored in an interface-typed variable.
+- Interface types may be used as variables, parameters, return types, and fields. A class object implements an interface only when that class, or one of its base classes, lists the interface after `impl:`. Such an object can be stored in an interface-typed variable, parameter, return value, or field.
+- Calling a method through an interface-typed variable, parameter, return value, or field looks up the concrete object's class and invokes that class's matching method.
+- Interface values are reference types and hold a reference to the concrete object.
+- A class may implement multiple interfaces.
+- The built-in `error` interface follows the same `impl:` rule (see §10.1).
+
+### 8.6 `init` Blocks
+
+`class` and `struct` may declare one or more `init` blocks. An `init` block runs during object construction, **before the constructor body**.
+
+```xmcpp
+class Counter {
+public:
+    i32 value = 0;
+
+    init {
+        if (value < 0) {
+            value = 0;
+        }
+    }
+
+    Counter(i32 v) : value(v) {}
+};
+
+struct Point {
+    f64 x;
+    f64 y;
+
+    init {
+        // aggregate initialization also runs init after fields are set
+    }
+};
+```
+
+Construction order:
+
+1. If the type is a derived class, complete the base constructor first (including the base type's field initialization, `init` blocks, and constructor body).
+2. Apply constructor initializer lists and field default initializers, in field declaration order.
+3. Run this type's `init` blocks in declaration order.
+4. Run the constructor body.
+
+Additional rules:
+
+- `init` takes no parameters, is not overloaded, and cannot be called explicitly.
+- `init` may use `this` and already-initialized fields.
+- Every constructor of the type, including the implicit zero-argument constructor, runs the same `init` blocks.
+- Aggregate initialization of a `struct` without a constructor also runs `init` after fields are assigned.
+- `init` is declared in the type body; there is no out-of-line `Type::init` form.
+- Multiple `init` blocks are allowed and run in source order.
 
 ## 9. Generics
 
@@ -1039,7 +1142,7 @@ void main() {
 }
 ```
 
-- Generic functions and classes declare type parameters in angle brackets after the name.
+- Generic functions, classes, and structs declare type parameters in angle brackets after the name.
 - Type arguments may be explicit (`max<i32>(1, 2)`) or inferred from arguments.
 - Generic methods on generic classes may introduce additional type parameters.
 - No SFINAE or template metaprogramming; constraints are checked at instantiation.
@@ -1085,11 +1188,11 @@ interface error {
 };
 ```
 
-- Any type that implements `code()` and `message()` can be used as an `error`.
+- A class can be used as `error` only when it implements the interface with `impl: error`, or inherits from a class that does, and provides matching `code()` and `message()` methods. Providing those two methods without `impl: error` is not sufficient.
 - The standard library provides `Error`:
 
 ```xmcpp
-class Error : error {
+class Error impl: error {
 public:
     Error(string message) : msg(message) {}
     i32 code() override { return 0; }
@@ -1138,7 +1241,7 @@ void main() {
 Rules:
 
 - `throw expr` throws an exception; any reference type can be thrown.
-- `catch (T e)` clauses are matched by type, most-derived first; `catch (error e)` matches any type implementing `error`; `catch (...)` catches anything and must be last.
+- `catch (T e)` clauses are matched by type, most-derived first; `catch (error e)` matches any class that implements `error` with `impl: error` (including inherited implementations); `catch (...)` catches anything and must be last.
 - `throw;` inside a `catch` block rethrows the current exception.
 - `finally` runs whether the `try` block completes normally, returns, or throws; it runs after any matching `catch` block and before control leaves the try statement.
 - Exceptions are reference-counted heap objects.
@@ -1702,5 +1805,5 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 
 ---
 
-**Status**: Draft specification v0.2 for discussion and implementation.
+**Status**: Draft specification v0.3 for discussion and implementation.
 **Target**: Fast-to-compile, clean, LLVM-based language with C++ familiarity, Go-style ergonomics, and Node.js-style async.

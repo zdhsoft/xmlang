@@ -1,0 +1,20 @@
+// 4.13 nil 空引用
+void main() {
+    string s = nil;
+    vector<i32> v = nil;
+
+    if (s == nil) {
+        println("s is nil");
+    }
+
+    s = "hello";
+    s = nil;                              // 清空引用
+    println(s == nil);                    // true
+
+    i32* p = nil;
+    if (p == nil) {
+        println("p is nil");
+    }
+
+    println(v == nil);
+}

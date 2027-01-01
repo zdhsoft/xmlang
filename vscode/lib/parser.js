@@ -972,14 +972,27 @@ function parseClassDecl(model, tokens, i, text, matchClose, flags) {
   }
   if (tokens[j] && tokens[j].text === ':') {
     j++;
-    let first = true;
-    while (j < n && tokens[j].text !== '{' && tokens[j].text !== ';') {
+    if (kind === 'class') {
+      const tr = parseTypeRef(tokens, j, n);
+      if (tr) { type.base = tr.type; j = tr.next; }
+      while (tokens[j] && tokens[j].text === ',') {
+        j++;
+        const extra = parseTypeRef(tokens, j, n);
+        if (!extra) break;
+        j = extra.next;
+      }
+    } else {
+      while (j < n && tokens[j].text !== '{' && tokens[j].text !== ';' && tokens[j].text !== 'impl' && tokens[j].text !== 'where') j++;
+    }
+  }
+  if (tokens[j] && tokens[j].text === 'impl') {
+    j++;
+    if (tokens[j] && tokens[j].text === ':') j++;
+    while (j < n && tokens[j].text !== '{' && tokens[j].text !== ';' && tokens[j].text !== 'where') {
       if (tokens[j].text === ',') { j++; continue; }
       const tr = parseTypeRef(tokens, j, n);
       if (!tr) { j++; continue; }
-      if (kind === 'class' && first) type.base = tr.type;
-      else type.interfaces.push(tr.type);
-      first = false;
+      type.interfaces.push(tr.type);
       j = tr.next;
     }
   }
@@ -1014,6 +1027,11 @@ function parseClassDecl(model, tokens, i, text, matchClose, flags) {
     if ((tokens[j].text === 'public' || tokens[j].text === 'protected' || tokens[j].text === 'private') && tokens[j + 1] && tokens[j + 1].text === ':') {
       access = tokens[j].text;
       j += 2;
+      continue;
+    }
+    if (tokens[j].text === 'init' && tokens[j + 1] && tokens[j + 1].text === '{') {
+      const close = matchClose[j + 1] >= 0 ? matchClose[j + 1] : closeIdx;
+      j = close + 1;
       continue;
     }
     let isStatic = false;

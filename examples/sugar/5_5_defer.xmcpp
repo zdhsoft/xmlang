@@ -1,0 +1,28 @@
+// 5.5 defer
+void process_file() {
+    println("open");
+    defer println("close");               // 函数返回时执行
+    println("read");
+    return;                               // 提前返回，defer 仍执行
+}
+
+void example() {
+    auto x = 10;
+    defer println(`deferred: ${x}`);
+
+    if (x > 5) {
+        return;                           // 仍会打印 "deferred: 10"
+    }
+}
+
+void multiple() {
+    defer println("first");               // 最后执行
+    defer println("second");              // 先执行
+    println("body");
+}
+
+void main() {
+    process_file();
+    example();
+    multiple();
+}

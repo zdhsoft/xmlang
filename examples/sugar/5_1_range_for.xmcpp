@@ -1,0 +1,27 @@
+// 5.1 范围 for
+void main() {
+    auto nums = vector<i32>{1, 2, 3, 4};
+
+    for (auto x : nums) {
+        println(x);
+    }
+
+    for (auto i : 0..3) {
+        println(i);
+    }
+
+    array<i32, 3> a = {7, 8, 9};
+    for (auto x : a) {
+        println(x);
+    }
+
+    map<string, i32> m{{"a", 1}, {"b", 2}};
+    for (auto e : m) {
+        println(`${e.key}=${e.value}`);
+    }
+
+    set<i32> s{1, 2, 3};
+    for (auto x : s) {
+        println(x);
+    }
+}

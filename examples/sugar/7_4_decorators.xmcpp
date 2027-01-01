@@ -1,0 +1,52 @@
+// 7.4 装饰器
+@deprecated
+void old_function() {
+    println("old");
+}
+
+@inline
+i32 fast_add(i32 a, i32 b) {
+    return a + b;
+}
+
+@route("/api/user")
+string get_user(i32 id) {
+    return `user-${id}`;
+}
+
+@serializable
+class User {
+public:
+    string name;
+    i32 age;
+    User(string n, i32 a) : name(n), age(a) {}
+};
+
+class Config {
+public:
+    @required
+    string host;
+
+    @default(8080)
+    i32 port;
+
+    Config() : host("localhost"), port(8080) {}
+};
+
+void main() {
+    old_function();
+    println(fast_add(2, 3));
+    println(get_user(7));
+
+    auto user = User("alice", 18);
+    println(user.name);
+
+    auto info = reflect(User);
+    if (info.has_decorator("serializable")) {
+        println("serializable");
+    }
+
+    auto cfg = Config();
+    println(cfg.host);
+    println(cfg.port);
+}

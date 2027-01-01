@@ -100,6 +100,8 @@ const (
 	TokYield
 	TokReflect
 	TokNameof
+	TokImpl
+	TokInit
 
 	// Punctuators
 	TokLParen
@@ -235,6 +237,8 @@ var keywords = map[string]Kind{
 	"yield":     TokYield,
 	"reflect":   TokReflect,
 	"nameof":    TokNameof,
+	"impl":      TokImpl,
+	"init":      TokInit,
 }
 
 var kindNames = map[Kind]string{
@@ -321,6 +325,8 @@ var kindNames = map[Kind]string{
 	TokYield:            "yield",
 	TokReflect:          "reflect",
 	TokNameof:           "nameof",
+	TokImpl:             "impl",
+	TokInit:             "init",
 	TokLParen:           "(",
 	TokRParen:           ")",
 	TokLBrace:           "{",

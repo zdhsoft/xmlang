@@ -1,0 +1,16 @@
+// 2.7 类型别名（真别名）
+type UserId = i64;
+type Id = UserId;
+
+void take(i64 id) {
+    println(id);
+}
+
+void main() {
+    UserId a = 42;
+    i64 b = a;                      // 同一类型，可直接赋值
+    Id c = b;
+    take(a);                        // 重载决议把 UserId 视为 i64
+    println(a + 1);
+    println(c);
+}

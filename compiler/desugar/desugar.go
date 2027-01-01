@@ -44,6 +44,11 @@ func lowerDecl(d ast.Decl) {
 		if x.Destructor != nil {
 			lowerFunc(x.Destructor)
 		}
+		for _, ib := range x.Inits {
+			if ib != nil {
+				lowerBlock(ib.Body)
+			}
+		}
 	case *ast.VarDecl:
 		x.Init = lowerExpr(x.Init)
 		if x.Short {

@@ -47,12 +47,13 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - 负责把预处理后的源码切成 Token
 - 处理关键字、标识符、字面量（含数字后缀、`char`/`string` 转义）、运算符
 - 支持模板字符串 `` `...${expr}...` ``（可跨行；输出普通 `string` 拼接/格式化语义）
-- 识别 `import`、`export`、字段 tag 反引号字面量、装饰器 `@name`
+- 识别 `import`、`export`、`impl`、`init`、字段 tag 反引号字面量、装饰器 `@name`
 
 ### 3. Parser
 - 递归下降或 Pratt Parser；生成 AST
 - 支持：
   - 函数、类、结构体、接口、枚举、类型别名
+  - `class` 的 `:` 单继承与 `impl:` 接口列表；`class`/`struct` 的 `init` 块
   - `import` / `export`
   - 泛型与 `where` 约束
   - lambda、函数引用、成员函数引用
@@ -99,14 +100,17 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - 泛型实例化收集、约束检查（`Equatable` / `Comparable` / `Hashable` / `Numeric`）
 - 重载决议、运算符重载决议
 - 访问控制检查（`public` / `protected` / `private`）
-- `struct`/`class`/`interface` 规则检查（`struct` 无方法/继承；`class` 单继承；接口多实现）
+- `struct`/`class`/`interface` 规则检查（`struct` 全 public、可有非虚方法/构造/模板、不支持派生和接口；`class` 单继承；接口通过 `impl:` 多实现）
+- 接口只做编译期契约检查：实现方必须通过 `impl:` 列出接口，并提供名称、参数类型、返回类型和 `const` 均匹配的方法；接口本身无方法体，声明不生成方法实现；接口类型可用于变量、参数、返回值和字段；通过接口类型调用时转到具体类的方法
+- 类型别名按真别名解析，与底层类型等同
+- `init` 块在字段初始化之后、构造函数体之前执行
 - 多返回值与解构 arity 检查
 - `const` 不可修改检查；`#const` 不可重定义检查
 - 异步上下文检查：`await` 仅允许在 `async` 函数/`async` lambda/`main` 中
 - 引用计数相关语义检查（可选早期简化）
 
 ### 7. Monomorphization
-- 收集所有泛型函数/类使用点
+- 收集所有泛型函数/类/结构体使用点
 - 按具体类型参数生成实例（全局去重，跨模块由编译器/链接统一处理）
 - 生成具体版本的符号信息（含类型参数）
 - 为每个实例确定 `__FUNC__` / `__CLASS__` 的最终值
@@ -117,7 +121,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
   - 基本类型映射（`bool`、整数、`byte`、`char`、`f64`、`decimal`、`enum`）
   - 引用类型（引用计数头 + 对象/fat pointer）
   - 容器（`string`、`array`、`vector`、`map`、`set`、`optional`）
-  - 函数调用、重载、虚派发、接口动态派发
+  - 函数调用、重载、虚派发；通过接口类型调用时按具体对象转到实现类方法
   - 控制流（`switch`、范围 `for`、`out`/`break`/`defer` 清理路径）
   - 异常（landing pad / runtime 调用）与纤程挂起/恢复点
   - 内建函数（`println`、`string(x)`、`reflect` 等）

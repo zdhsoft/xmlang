@@ -1,0 +1,31 @@
+// 4.12 运算符重载
+class Vec2 {
+public:
+    f64 x;
+    f64 y;
+
+    Vec2(f64 a, f64 b) : x(a), y(b) {}
+
+    Vec2 operator+(Vec2 other) {
+        return Vec2(x + other.x, y + other.y);
+    }
+
+    Vec2 operator*(f64 s) {
+        return Vec2(x * s, y * s);
+    }
+};
+
+Vec2 operator*(f64 s, Vec2 v) {
+    return v * s;
+}
+
+void main() {
+    auto a = Vec2(1.0, 2.0);
+    auto b = Vec2(3.0, 4.0);
+
+    auto c = a + b;                       // 调用 a.operator+(b)
+    auto d = c * 2.0;
+    auto e = 3.0 * d;                     // 调用非成员 operator*
+
+    println(`${c.x} ${d.y} ${e.x}`);
+}

@@ -1,0 +1,4 @@
+#define DEBUG
+#define VERSION 2
+#define ENABLE_LOG
+#const APP_NAME "xmcpp"

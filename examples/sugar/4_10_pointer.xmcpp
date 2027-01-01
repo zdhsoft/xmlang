@@ -1,0 +1,25 @@
+// 4.10 指针简写：&、*、->
+struct Point {
+    f64 x;
+    f64 y;
+};
+
+void main() {
+    i32 x = 10;
+    i32* p = &x;                          // 取地址
+    println(*p);                          // 10
+
+    *p = 20;
+    println(x);                           // 20
+
+    i32* q = nil;
+    if (q == nil) {
+        println("q is nil");
+    }
+
+    Point pt = {1.0, 2.0};
+    Point* pp = &pt;
+    println(pp->x);                       // 1.0，等价于 (*pp).x
+    pp->y = 3.0;
+    println(pt.y);                        // 3.0
+}

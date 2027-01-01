@@ -1,0 +1,10 @@
+// 2.2 短变量声明 :=（不支持）
+// xmcpp 不支持 Go 风格的 `:=`，请使用 `auto x = expr;`。
+// 若写成 `auto name := "xmcpp";`，编译器会报错。
+
+void main() {
+    auto name = "xmcpp";
+    auto count = 0;
+    auto point_x = 1.0;
+    println(`${name} ${count} ${point_x}`);
+}

@@ -1,0 +1,26 @@
+// 4.3 可选链 ?.
+class Profile {
+public:
+    string nickname;
+    Profile(string n) : nickname(n) {}
+};
+
+class User {
+public:
+    string name;
+    Profile profile;
+    User(string n, Profile p) : name(n), profile(p) {}
+};
+
+void main() {
+    User user = nil;
+    auto len = user?.name?.length();      // 任一环为 nil，结果为空
+    println(len ?? 0);
+
+    auto display = user?.profile?.nickname ?? "anonymous";
+    println(display);
+
+    auto live = User("alice", Profile("ally"));
+    println(live?.name?.length() ?? 0);
+    println(live?.profile?.nickname ?? "anonymous");
+}

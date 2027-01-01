@@ -1,0 +1,16 @@
+// 8.1 导入导出简写
+import "./math";
+import "./math" as m;
+import { add, sub } from "./math";
+import { add as addNum } from "./math";
+import std.io as io;
+import { println as outln } from std.io;
+
+void main() {
+    println(add(1, 2));                   // 直接使用导出符号
+    println(m.sub(5, 3));                 // 模块别名
+    println(sub(9, 4));                   // 选择性导入
+    println(addNum(2, 2));                // 选择性导入并起别名
+    io.println("aliased std.io");
+    outln("selected println");
+}

@@ -1,0 +1,18 @@
+// 6.2 函数重载
+void printv(i32 x) {
+    println("i32: " + string(x));
+}
+
+void printv(string s) {
+    println("string: " + s);
+}
+
+void printv(f64 x) {
+    println("f64: " + string(x));
+}
+
+void main() {
+    printv(42);                           // 调用 printv(i32)
+    printv("hello");                      // 调用 printv(string)
+    printv(3.14);                         // 调用 printv(f64)
+}

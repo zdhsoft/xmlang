@@ -54,7 +54,7 @@ langlib/
 | `std.io` | `fmt.Print` / `Println` / `Sprint` | `print`、`println`、`eprint`、`eprintln`、`sprint`、`sprintln`、读行 |
 | `std.console` | `os.Stdin/Stdout/Stderr` | `Console`、`ConsoleFile`、标准流、终端检测、清屏 |
 | `std.env` | `os.Args` / `os.Exit` | `args()`、`exit(code)` |
-| `std.error` | 标准错误类型 | `Error`、`IoError` |
+| `std.error` | 标准错误类型 | `Error impl: error`、`IoError impl: error` |
 | `internal.syscall` | `syscall` | 按平台转发到 macOS / Linux / Windows |
 | `internal.strconv` | `strconv.Itoa` / `FormatInt` | 整数转十进制字符串 |
 | `internal.bufio` | `bufio.Reader.ReadString` | 缓冲读行 |

@@ -1,0 +1,23 @@
+// 5.2 枚举遍历
+enum Color {
+    Red,
+    Green,
+    Blue
+};
+
+enum Status : i32 {
+    Ok = 0,
+    NotFound = 404,
+    Error = 500
+};
+
+void main() {
+    for (auto c : Color) {
+        println(c);                       // 依次输出 Red, Green, Blue
+    }
+
+    for (auto s : Status) {
+        println(s);                       // 依次输出 Ok, NotFound, Error
+        println(i32(s));                  // 0, 404, 500
+    }
+}

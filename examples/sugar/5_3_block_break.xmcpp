@@ -1,0 +1,25 @@
+// 5.3 块级 break
+void process(i32 x) {
+    {
+        if (x < 0) {
+            println("invalid");
+            break;                        // 跳出这个块
+        }
+        println("processing");
+    }
+    println("after block");               // 总会执行到这里
+}
+
+void main() {
+    process(-1);
+    process(3);
+
+    for (auto i : 0..10) {
+        {
+            if (i == 5) {
+                break;                    // 只跳出内层块，不跳出 for
+            }
+            println(i);
+        }
+    }
+}

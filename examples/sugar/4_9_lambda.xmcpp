@@ -1,0 +1,25 @@
+// 4.9 Lambda（匿名函数/闭包）
+void main() {
+    auto add = [](i32 a, i32 b) {
+        return a + b;
+    };
+
+    auto mul = [](i32 a, i32 b) -> i32 {
+        return a * b;
+    };
+
+    auto factor = 10;
+    auto scale = [&factor](i32 x) {
+        return x * factor;
+    };
+
+    println(add(3, 4));                   // 7
+    println(mul(3, 4));                   // 12
+    println(scale(5));                    // 50
+
+    auto nums = vector<i32>{1, 2, 3, 4, 5};
+    auto doubled = nums.map([](i32 x) { return x * 2; });
+    println(doubled.size());
+    println(doubled[0]);
+    println(doubled[4]);
+}

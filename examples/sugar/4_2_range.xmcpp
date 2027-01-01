@@ -1,0 +1,10 @@
+// 4.2 范围表达式
+void main() {
+    for (auto i : 0..10) {                // 0 到 9
+        println(i);
+    }
+
+    for (auto i : 0..=10) {               // 0 到 10（含）
+        println(i);
+    }
+}

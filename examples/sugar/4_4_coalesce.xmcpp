@@ -1,0 +1,11 @@
+// 4.4 空值合并 ??
+void main() {
+    optional<i32> port = nil;
+    println(port ?? 8080);                // 为空时使用 8080
+
+    optional<string> name = nil;
+    println(name ?? "anonymous");         // 与可选链同类的空值合并
+
+    optional<i32> ready = optional<i32>{80};
+    println(ready ?? 8080);
+}

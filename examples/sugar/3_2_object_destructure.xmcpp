@@ -1,0 +1,12 @@
+// 3.2 对象解构
+struct User {
+    string name;
+    i32 age;
+};
+
+void main() {
+    auto user = User{"alice", 18};
+    auto {name, age} = user;        // 按字段名解构
+
+    println(`${name} is ${age}`);   // "alice is 18"
+}

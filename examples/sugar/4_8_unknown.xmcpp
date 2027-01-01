@@ -1,0 +1,19 @@
+// 4.8 unknown 的 is<T>() 与 as<T>()
+void main() {
+    unknown x = 42;
+
+    if (x.is<i32>()) {
+        i32 n = x.as<i32>().value_or(0);
+        println(n);
+    }
+
+    x = "hello";
+    if (x.is<string>()) {
+        println(x.as<string>().value_or(""));
+    }
+
+    x = 100;
+    if (auto n = x.as<i32>()) {
+        println(n);
+    }
+}

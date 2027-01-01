@@ -1,0 +1,15 @@
+// 2.4 初始化列表
+struct Point {
+    f64 x;
+    f64 y;
+};
+
+void main() {
+    vector<i32> v{1, 2, 3, 4};
+    array<i32, 4> a = {1, 2, 3, 4};
+    Point p{1.0, 2.0};
+    map<string, i32> m{{"a", 1}, {"b", 2}};
+
+    auto p2 = Point{1.0, 2.0};
+    println(`${v.size()} ${a[0]} ${p.x} ${m["a"]} ${p2.y}`);
+}

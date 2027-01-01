@@ -1,0 +1,28 @@
+// 8.4 编译期特殊值
+void foo() {
+    println(__FUNC__);                    // "foo"
+    println(__LINE__);                    // 当前行号（i32）
+    println(__FILE__);                    // 当前源文件名
+}
+
+T process<T>(T value) {
+    println(__FUNC__);                    // process<i32> / process<string>
+    return value;
+}
+
+class Box<T> {
+public:
+    void show() {
+        println(__CLASS__);               // 例如 "Box<i32>"
+        println(__FUNC__);                // "show"
+    }
+};
+
+void main() {
+    foo();
+    process<i32>(42);
+    process<string>("hi");
+
+    auto b = Box<i32>();
+    b.show();
+}

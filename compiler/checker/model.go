@@ -23,6 +23,7 @@ const (
 	SymEnumMember
 	SymBuiltin
 	SymSuper
+	SymSpecial
 )
 
 // Sym is the result of resolving a name.
@@ -46,6 +47,10 @@ type Sym struct {
 	OptionalUnwrap bool
 	// Static marks a static field or method accessed through a type.
 	Static bool
+	// Special values for compile-time special identifiers.
+	SpecialKind  string
+	SpecialText  string
+	SpecialInt   int64
 }
 
 // VarInfo describes a variable (local, parameter or global).
@@ -64,6 +69,8 @@ type VarInfo struct {
 	Func         *FuncInfo
 	Index        int64
 	ImplicitThis bool
+	Access       string
+	Owner        *TypeDef
 }
 
 // ParamInfo describes a function parameter.
@@ -109,6 +116,11 @@ type FuncInfo struct {
 	Builtin    string
 	Mangled    string
 	TypeParams []ast.TypeParam
+	// TypeArgs carries the concrete type arguments for a substituted generic
+	// specialization (method or constructor). GenericOrigin points to the
+	// unspecialized declaration when this FuncInfo is a substituted copy.
+	TypeArgs      []*types.Type
+	GenericOrigin *FuncInfo
 }
 
 // CtorInit records one resolved constructor initializer entry.
@@ -137,6 +149,7 @@ type TypeDef struct {
 	Sem          *types.Type
 	TypeID       int64
 	TypeParams   []ast.TypeParam
+	Where        map[string][]string
 	Base         *TypeDef
 	Interfaces   []*TypeDef
 	OwnFields    []*FieldInfo

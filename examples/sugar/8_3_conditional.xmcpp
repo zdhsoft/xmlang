@@ -1,0 +1,31 @@
+// 8.3 条件编译
+#import "config.def"
+
+void main() {
+#ifdef DEBUG
+    println("debug build");
+#endif
+
+#ifndef MISSING_FLAG
+    println("MISSING_FLAG is unset");
+#endif
+
+#if VERSION >= 2
+    println("version 2");
+#elif VERSION == 1
+    println("version 1");
+#else
+    println("unknown");
+#endif
+
+#if __VERSION__ >= 100
+    println("compiler version ok");
+#endif
+
+    // 命令行：xmcpp run examples/sugar/8_3_conditional.xmcpp --feature=debug
+    if (feature("debug")) {
+        println("debug mode");
+    } else {
+        println("feature debug off");
+    }
+}

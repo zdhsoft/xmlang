@@ -1,0 +1,30 @@
+// 8.5 系统预定义
+void main() {
+#ifdef __XMCPP__
+    println("running on xmcpp");
+#endif
+
+#ifdef __DEBUG__
+    println("debug build");
+#else
+    println("release build");
+#endif
+
+#if __VERSION__ >= 100
+    println("version >= 1.0.0");
+#endif
+
+#if __PLATFORM__ == "macos"
+    println("platform macos");
+#elif __PLATFORM__ == "linux"
+    println("platform linux");
+#elif __PLATFORM__ == "windows"
+    println("platform windows");
+#else
+    println("platform other");
+#endif
+
+#ifdef __ARCH__
+    println("arch defined");
+#endif
+}

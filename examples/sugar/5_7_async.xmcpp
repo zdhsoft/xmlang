@@ -1,0 +1,28 @@
+// 5.7 async / await / Promise
+async string fetch_user(i32 id) {
+    return `user-${id}`;
+}
+
+async vector<string> load_all() {
+    auto p1 = fetch_user(1);
+    auto p2 = fetch_user(2);
+    auto a = await p1;
+    auto b = await p2;
+    return {a, b};
+}
+
+async void main() {
+    auto p1 = fetch_user(1);              // Promise<string>
+    auto user = await p1;
+    println(user);
+
+    auto names = await load_all();
+    println(names.size());
+
+    auto resolved = Promise<i32>.resolve(42);
+    auto v = await resolved;              // 42
+    println(v);
+
+    yield;                                // 显式让出当前纤程
+    println("after yield");
+}

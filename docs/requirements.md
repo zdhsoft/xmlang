@@ -1,10 +1,10 @@
 # xmcpp 需求文档（审核完善版）
 
 **版本**：v0.3  
-**日期**：2026-12-29  
+**日期**：2027-01-01
 **语言名**：xmcpp（项目/仓库名：xmlang）  
 **定位**：一种现代、无头文件、无通用宏的 C++ 方言，直接生成 LLVM IR。  
-**规范基准**：详细语言规则以 `language-spec.md`（v0.2）为准，本文档描述需求与验收口径。
+**规范基准**：详细语言规则以 `language-spec.md`（v0.3）为准，本文档描述需求与验收口径。
 
 ---
 
@@ -124,6 +124,23 @@ export { add, sub };
 | `enum` | 枚举类型（默认底层类型 `i32`） |
 
 > 类型转换、字面量、运算符优先级、真值判断、相等/引用语义等细节见 `language-spec.md` §2、§4、§5、§13。
+
+### 3.0 类型别名（真别名）
+
+```xmcpp
+type UserId = i64;
+export type Name = string;
+type PointList = vector<Point>;
+```
+
+- 类型别名与 C++ 的 `using` / `typedef` 一样，是**真别名**，不是新类型
+- 别名与底层类型完全等同，可互换用于声明、赋值、重载决议、转换和泛型实例化
+- 与 Go 不同：Go 的 `type UserId i64` 会创建新的具名类型；xmcpp 的 `type UserId = i64` 仍是 `i64`
+- 别名不能自己新增方法、构造函数或运算符；这些能力属于底层类型
+- 可为内建类型、容器、`struct`、`class`、`interface`、`enum`、指针及其他别名起别名
+- 别名循环是编译错误
+- 泛型类型别名 v0.2 不支持
+- 详见 `language-spec.md` §2.6。
 
 ### 3.1 字符串
 
@@ -358,11 +375,18 @@ println(cinfo.name());                 // "MAX_SIZE"
 ## 6. 类与结构体
 
 ### struct
-- 只有数据成员，无成员函数、无构造函数、无析构函数、无继承
-- 全部 public；使用聚合初始化 `Point{1.0, 2.0}` 或 `Point p = {1.0, 2.0}`
-- 支持泛型（`struct Box<T> { T value; }`）
+- 可包含数据成员、成员函数、构造函数、`static` 成员与 `init` 块
+- 所有数据成员和方法都是 `public`；不允许 `public:` / `protected:` / `private:`
+- 不支持派生/继承，也不实现接口（不能写 `:` 或 `impl:`）
+- 成员函数**不是虚函数**；禁止 `virtual` / `override` / `final`；调用按静态派发
+- 支持模板/泛型（`struct Box<T> { T value; T get() { return value; } }`）
+- 未声明构造函数时使用聚合初始化 `Point{1.0, 2.0}` 或 `Point p = {1.0, 2.0}`；声明构造函数后 `Point(args)` / `Point{args}` 调用构造函数
+- 一旦声明任意构造函数，不再使用按字段顺序的聚合初始化；`Point{args}` 必须匹配某个构造函数
+- 无析构函数
+- 成员函数可在 `struct` 内定义，或在同一源文件类外定义（规则同 class 的 `Type::method`）
 - 堆分配、引用计数、引用语义（复制变量复制句柄）
-- 需要方法、继承或接口实现时使用 `class`
+- 需要访问控制、继承或接口实现时使用 `class`
+- 详见 `language-spec.md` §8.1。
 
 ### class
 - 数据成员 + 成员函数；支持构造函数重载、析构函数 `~ClassName()`
@@ -371,23 +395,45 @@ println(cinfo.name());                 // "MAX_SIZE"
 - 构造：`T(args)` 与 `T{args}` 均可调用构造函数；字段可用默认初始化器 `i32 count = 0;`
 - 析构：`~ClassName() { ... }`，对象引用计数归零时调用
 - `this` 指向当前对象；支持 `static` 成员/方法与 `const` 成员函数
-- 支持单继承（`class Derived : Base`）；基类构造函数在初始化列表中调用（`Derived(...) : Base(args), field(...) {}`）；`super.method(...)` 调用基类实现
+- 支持单继承（`class Derived : Base`）；`:` 后只能是基类，不能写接口
+- 基类构造函数在初始化列表中调用（`Derived(...) : Base(args), field(...) {}`）；`super.method(...)` 调用基类实现
+- 实现接口使用 `impl:`：`class Circle impl: Drawable, Printable`；同时继承并实现接口：`class a : parentClass impl: IColor, ICapture {}`
 - 不支持多继承类；v0.2 不支持抽象类/抽象方法，抽象契约使用接口表达
-- 详见 `language-spec.md` §8.2、§8.3、§8.4。
+- 详见 `language-spec.md` §8.2、§8.3、§8.4、§8.5。
 
 ### 接口
-- `interface` 只声明方法（无数据成员、无构造函数），所有方法 public 且纯虚
-- `class` 通过继承实现一个或多个接口，并必须实现全部方法
-- 可实现多个接口（`class Circle : Drawable, Printable`）
-- 接口变量持有具体对象的引用及类型信息，用于动态派发
-- 内建 `error` 接口：`i32 code(); string message();`
+- 接口的作用是让编译器检查：实现方是否实现了接口里声明的全部方法
+- `interface` 只声明方法签名（无数据成员、无构造函数、无方法体、无默认实现），接口声明本身不生成方法实现
+- 所有接口方法均为 public
+- `class` 用 `impl:` 实现一个或多个接口，并必须实现全部方法；缺方法或签名不匹配则编译失败
+- 方法匹配要比对：方法名、参数类型及顺序、返回类型、`const` 限定
+- 派生类自动获得基类已经实现的接口；再次写在 `impl:` 中允许，但不是必须
+- 基类上的方法可以满足派生类需要实现的接口方法
+- 仅实现接口：`class Circle impl: Drawable, Printable`
+- 单继承并实现接口：`class a : parentClass impl: IColor, ICapture {}`
+- 把接口写在 `:` 之后（如 `class Circle : Drawable`）是编译错误
+- `struct` 不能实现接口，也不能赋给接口类型
+- 支持接口类型的变量、参数、返回值和字段；只有通过 `impl:` 实现了该接口（含从基类继承）的类对象，才能存入这些位置
+- 接口声明本身不生成方法实现；通过接口类型调用方法时，按具体对象的类查找并执行实现类上的对应方法
+- 接口值是引用类型，持有具体对象的引用
+- 内建 `error` 接口同样要求 `impl: error`（或从已实现该接口的基类继承），并提供匹配的 `code()` / `message()`；仅有这两个方法但未写 `impl: error`，不能当作 `error` 使用
 - 详见 `language-spec.md` §8.5、§10.1。
 
 ### 继承
 - 支持单继承（class 继承 class）
-- 多继承仅限接口
+- 多接口实现使用 `impl:`，不是多继承
 - 基类引用可指向派生类对象并动态派发；派生类构造前先构造基类
-- 详见 `language-spec.md` §8.4。
+- `struct` 不支持派生
+- 详见 `language-spec.md` §8.4、§8.5。
+
+### `init` 初始化块
+- `class` 与 `struct` 都可声明一个或多个 `init { ... }`
+- `init` 在构造函数体**之前**执行
+- 构造顺序：基类构造完成（若有）→ 初始化列表/字段默认值 → 本类型 `init` 块（声明顺序）→ 构造函数体
+- 无构造函数的 `struct` 聚合初始化在字段赋值后也会执行 `init`
+- `init` 无参数、不可重载、不可显式调用；可使用 `this` 与已初始化字段
+- 每个构造函数（含隐式默认构造）都会执行同一组 `init` 块
+- 详见 `language-spec.md` §8.6。
 
 ---
 
@@ -430,7 +476,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 ## 8. 泛型
 
 - 简化泛型 + 约束；无 SFINAE、无模板元编程
-- 泛型函数/类语法：`T max<T>(T a, T b) where T: Comparable { ... }`、`class Box<T> { ... }`
+- 泛型函数/类/结构体语法：`T max<T>(T a, T b) where T: Comparable { ... }`、`class Box<T> { ... }`、`struct Pair<T> { T first; T second; }`
 - 类型参数可显式指定（`max<i32>(1, 2)`）或从实参推断（`max("a", "b")`）
 - 内置约束（v0.2）：
   - `Equatable`：`==`、`!=`
@@ -485,8 +531,8 @@ export T process<T>(T value) {
 
 ## 10. 错误处理
 
-- 内建 `error` 接口：`i32 code(); string message();`；任何实现这两个方法的类型都可作为 `error`
-- 标准错误类型 `Error(string message)`：`code()` 返回 0，实现 `error` 接口；文件等标准库错误使用各自的错误类型（如 `FileError`）
+- 内建 `error` 接口：`i32 code(); string message();`；类必须写 `impl: error`（或继承已实现该接口的基类），并提供匹配的 `code()` / `message()`，才能作为 `error` 使用
+- 标准错误类型 `Error(string message)`：`class Error impl: error`，`code()` 返回 0；文件等标准库错误使用各自的错误类型（如 `FileError impl: error`）
 - `throw expr` 抛出异常（任意引用类型）；`try` / `catch (T e)` / `catch (error e)` / `catch (...)` / `finally`
 - `catch` 按类型匹配，最派生类型优先；`catch (...)` 捕获所有且必须最后
 - `catch` 中可用 `throw;` 重新抛出当前异常
@@ -914,6 +960,7 @@ xmcpp build src/client.xmcpp src/server.xmcpp
 - 并发原语目前以 `Promise`/`async`/`await` 为主；无 channel、无内置锁原语、无取消/超时
 - 无抽象类/抽象方法（使用接口表达抽象契约）；无多重类继承
 - 默认参数、命名参数、泛型类型别名 v0.2 不支持
+- 类型别名是 C++ 风格真别名，不是 Go 风格的新类型
 - 无包管理器（后续版本提供）
 
 ---
@@ -1279,4 +1326,5 @@ hi
 
 **审核说明**：  
 本版本在原有需求基础上补充了枚举、构造/析构、switch、标准库轮廓、模块查找、循环引用限制说明等，并统一了与 `language-spec.md` 一致的宏/指针/struct/class/接口/继承、并发、错误处理、反射、编译开关与语法糖口径，修正了章节编号与重复内容。  
+2027-01-01 语法补充：类型别名明确为 C++ 真别名；`struct` 增加全 public 成员方法/构造/模板且方法非虚、不支持派生；`class` 用 `impl:` 实现接口并保持单继承；接口用于编译器检查方法是否实现，接口声明本身不生成方法实现，并支持接口类型变量、参数、返回值和字段；`class`/`struct` 增加在构造函数之前执行的 `init` 块。审核修复：`error` 必须 `impl: error`；派生类继承基类接口；接口方法按完整签名匹配；声明构造函数后的 `struct` 不再使用聚合初始化。
 原有核心设计（无头文件、全堆、引用计数、纤程、Promise、反射、装饰器、tag 等）均保留。

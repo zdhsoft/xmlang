@@ -1,0 +1,19 @@
+// 4.7 Go 风格类型转换 T(value)
+void main() {
+    i32 i = 42;
+    f64 f = f64(i);                       // 42.0
+
+    f64 x = 3.99;
+    i32 y = i32(x);                       // 3（截断）
+
+    string s = "123";
+    i32 n = i32(s);                       // 123（解析）
+
+    byte b = byte(255);
+    i32 v = i32(b);
+
+    unknown u = "hello";
+    string str = string(u);               // 从 unknown 转换
+
+    println(`${f} ${y} ${n} ${v} ${str}`);
+}

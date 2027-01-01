@@ -1,0 +1,28 @@
+// 4.11 函数引用与成员函数引用
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+class Counter {
+public:
+    Counter(i32 v) : value(v) {}
+    i32 get() { return value; }
+    void add(i32 n) { value += n; }
+private:
+    i32 value;
+};
+
+void main() {
+    auto f = &add;
+    auto result = f(3, 4);                // 7
+    println(result);
+
+    auto c = Counter{10};
+    auto getter = &Counter::get;
+    auto adder  = &Counter::add;
+
+    auto v = (c.*getter)();               // 10
+    (c.*adder)(5);
+    println(v);
+    println(c.get());                     // 15
+}

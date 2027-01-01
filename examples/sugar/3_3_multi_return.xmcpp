@@ -1,0 +1,19 @@
+// 3.3 多返回值
+import std.error;
+
+[i32, error] divide(i32 a, i32 b) {
+    if (b == 0) {
+        return [0, Error("div by zero")];
+    }
+    return [a / b, nil];
+}
+
+void main() {
+    auto [result, err] = divide(10, 2);
+
+    if (err) {
+        println(err.message());
+    } else {
+        println(result);            // 5
+    }
+}

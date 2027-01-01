@@ -1,0 +1,25 @@
+// 7.3 字段 tag
+struct User {
+    string name  `json:"name" xml:"user_name"`;
+    i32    age   `json:"age"`;
+    string email `json:"email,omitempty"`;
+};
+
+class Product {
+public:
+    string id    `db:"product_id" json:"id"`;
+    f64    price `json:"price"`;
+    Product(string i, f64 p) : id(i), price(p) {}
+private:
+    i32    stock `json:"-"`;             // "-" 表示被 json 忽略
+};
+
+void main() {
+    auto info = reflect(User);
+    auto name_field = info.field("name");
+    println(name_field.tag("json"));      // "name"
+    println(name_field.tag("xml"));       // "user_name"
+
+    auto product = Product("p1", 9.5);
+    println(product.id);
+}

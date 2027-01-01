@@ -1,0 +1,13 @@
+// 2.1 auto 类型推断
+struct Point {
+    f64 x;
+    f64 y;
+};
+
+void main() {
+    auto count = 0;                 // 推断为 i32
+    auto name = "xmcpp";            // 推断为 string
+    auto p = Point{1.0, 2.0};       // 推断为 Point
+    auto a: i32 = 42;               // 也可以同时显式标注类型
+    println(`${name}: ${count} ${p.x} ${a}`);
+}
