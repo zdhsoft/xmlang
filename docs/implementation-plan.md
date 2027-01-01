@@ -4,7 +4,7 @@
 
 第一版用 **Go** 实现一个最小可用编译器，能编译并运行简单程序。后续逐步完善，最终用 xmcpp 自举。语言规范见 `language-spec.md`，需求见 `requirements.md`，架构见 `architecture.md`，语法糖脱糖规则见 `syntactic-sugar.md`。
 
-> 当前状态（2026-12-30）：Phase 0-5 的主链路（预处理 → 词法/语法 → 类型检查 → LLVM IR → clang 链接 → 直接运行）已打通；`examples/hello.xmcpp`、`examples/fibonacci.xmcpp`、`examples/console.xmcpp` 均可编译运行，`go test ./compiler/...` 通过。已核实的缺口与审核修复记录见 Phase 3、Phase 4 与 Phase 6 备注。
+> 当前状态（2027-01-01）：Phase 0-6 的主链路（预处理 → 词法/语法 → 类型检查 → LLVM IR → clang 链接 → 直接运行 / REPL）已打通；`examples/hello.xmcpp`、`examples/fibonacci.xmcpp`、`examples/console.xmcpp` 均可编译运行，`xmcpp repl` 与 TTY 下直接运行 `xmcpp` 可用，`go test ./compiler/...` 通过（含 `compiler/repl/repl_test.go`、checker/parser/loader/preprocess 测试）。已核实的缺口与审核修复记录见 Phase 3、Phase 4 与 Phase 6 备注。
 
 ---
 
@@ -120,10 +120,10 @@ void main() {
 - [x] 1. 更多控制流（`for`、`while`、`switch`、范围 `for`、`out`、块级 `break`）；已用统一 `ctrlScope` 区分 block/loop/loop_body/switch
 - [x] 2. 结构体、类（构造/析构/单继承）、接口多实现；补充类外成员函数/构造/析构/运算符重载实现
 - [x] 3. `import` / `export` / 模块解析与多入口构建（`checkMain` 检测多 `main`；`build` 支持逐文件构建）
-- [ ] 4. 字符串方法、容器 API 已实现；`decimal` 运行时已接入但浮点字面量初始化存在 IR 缺陷（`decimal a = 1.5;` 报 double 无法直接转 ptr）
-- [ ] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()`、`if (auto x = opt)` 可用；`optional<struct>` 的 `?.field` 生成 IR 类型不匹配，`optional<string>?.length()` 与 `??` 组合类型检查待修
+- [x] 4. 字符串方法、容器 API 与 `decimal`：字符串方法/容器 API 可用；`decimal` 运行时与 `decimal a = 1.5;`、`decimal` 算术已可用（原 codegen 浮点字面量误把 `double` 转 `ptr` 的缺陷已修复）
+- [ ] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()`、`if (auto x = opt)`、`optional<i32>`/`optional<string>?.length()` 与 `??` 组合已可用；`optional<struct>` 的 `?.field` 仍会生成 IR 类型不匹配（`store ptr %i32`）
 - [ ] 6. 错误处理完善（标准 `Error`、`IoError` 已实现；`FileError`、`[T, error]`、异常与 `defer` 交互待补）
-- [ ] 7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）：泛型语法与 `monomorph` 框架已存在，实例化/约束检查未完成；`__FUNC__`/`__CLASS__` 尚未作为内置表达式解析
+- [ ] 7. 泛型约束与单态化（跨模块去重、`__FUNC__`/`__CLASS__`）：泛型语法与 `monomorph` 框架已存在，实例化/约束检查未完成（泛型函数仍报 `unknown type "T"`，泛型类构造未打通）；`__FUNC__`/`__CLASS__`/`__LINE__` 尚未作为内置表达式解析
 - [ ] 8. 反射、装饰器、字段 tag 与 `std.json`：tag/装饰器已解析保存，运行时反射与 `std.json` 未实现
 - [ ] 9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）：当前 `Promise` 为同步执行模型占位实现
 - [ ] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：已有 `std.io`、`std.console`、`std.env`、`std.error` 及 `langlib/internal/*`；`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 待实现
@@ -150,7 +150,7 @@ void main() {
 - **容器**：修复 `map[k] = v` 对新键解引用空指针崩溃、`for (auto e : map)` 缺少 `{key,value}` 条目结构、`set` 元素槽宽（8 字节）与运行时 `key_cmp` 不一致导致去重/`contains` 失效。
 - **语义/类型**：修复默认构造的 `vector`/`map`/`set` 被设为 null、显式 `unknown` 被初始值类型覆盖、`if (auto x = opt)` 条件变量槽类型错误、缺失 `xm_box_as_*` 声明、`as` 不能作为成员方法名。
 - **类外成员实现**：解析与检查支持 `Class::member` 形式（含构造/析构/运算符重载），统一绑定到类内声明参与方法检查与代码生成；修复析构函数类型描述符符号缺少 `@` 的问题。
-- **已知待修问题**：`defer` LIFO 与退出路径清理、`optional` 可选链 `?.` 的 IR/类型检查缺陷、`decimal` 浮点字面量初始化、泛型函数/类实例化、`__FUNC__`/`__LINE__` 表达式解析。
+- **已知待修问题**：`defer` LIFO 与退出路径清理、`optional<struct>` 的 `?.field` IR 类型不匹配、泛型函数/类实例化、`__FUNC__`/`__LINE__` 表达式解析。
 
 ---
 
