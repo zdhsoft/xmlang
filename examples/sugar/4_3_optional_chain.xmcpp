@@ -20,7 +20,7 @@ void main() {
     auto display = user?.profile?.nickname ?? "anonymous";
     println(display);
 
-    auto live = User("alice", Profile("ally"));
+    auto live = User{"alice", Profile{"ally"}};
     println(live?.name?.length() ?? 0);
     println(live?.profile?.nickname ?? "anonymous");
 }

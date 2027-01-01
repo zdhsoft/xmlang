@@ -160,6 +160,7 @@ func (c *Checker) run() {
 		c.checkModuleBodies(mi)
 	}
 	c.checkMain()
+	c.recheckGenericInstantiations()
 }
 
 func (c *Checker) initBuiltinTypes() {
@@ -1919,4 +1920,177 @@ func (c *Checker) mainsPath(fn *FuncInfo) string {
 		return fn.Mod.Path
 	}
 	return ""
+}
+
+func cloneMap[K comparable, V any](in map[K]V) map[K]V {
+	out := make(map[K]V, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *Checker) snapshotInfoMaps() *Info {
+	in := c.Info
+	return &Info{
+		Types:          cloneMap(in.Types),
+		Syms:           cloneMap(in.Syms),
+		Idents:         cloneMap(in.Idents),
+		Members:        cloneMap(in.Members),
+		Calls:          cloneMap(in.Calls),
+		Vars:           cloneMap(in.Vars),
+		Destructs:      cloneMap(in.Destructs),
+		RangeVars:      cloneMap(in.RangeVars),
+		InitTypes:      cloneMap(in.InitTypes),
+		InitStructs:    cloneMap(in.InitStructs),
+		FuncRefs:       cloneMap(in.FuncRefs),
+		SwitchCases:    cloneMap(in.SwitchCases),
+		Lambdas:        cloneMap(in.Lambdas),
+		BinOps:         cloneMap(in.BinOps),
+		UnaryOps:       cloneMap(in.UnaryOps),
+		CastTargets:    cloneMap(in.CastTargets),
+		IsChecks:       cloneMap(in.IsChecks),
+		AsChecks:       cloneMap(in.AsChecks),
+		Coalesce:       cloneMap(in.Coalesce),
+		OptionalChains: cloneMap(in.OptionalChains),
+		NameOf:         cloneMap(in.NameOf),
+		ReflectTypes:   cloneMap(in.ReflectTypes),
+		CatchTypes:     cloneMap(in.CatchTypes),
+		ParamVars:      cloneMap(in.ParamVars),
+	}
+}
+
+func (c *Checker) restoreInfoMaps(s *Info) {
+	if s == nil {
+		return
+	}
+	c.Info.Types = s.Types
+	c.Info.Syms = s.Syms
+	c.Info.Idents = s.Idents
+	c.Info.Members = s.Members
+	c.Info.Calls = s.Calls
+	c.Info.Vars = s.Vars
+	c.Info.Destructs = s.Destructs
+	c.Info.RangeVars = s.RangeVars
+	c.Info.InitTypes = s.InitTypes
+	c.Info.InitStructs = s.InitStructs
+	c.Info.FuncRefs = s.FuncRefs
+	c.Info.SwitchCases = s.SwitchCases
+	c.Info.Lambdas = s.Lambdas
+	c.Info.BinOps = s.BinOps
+	c.Info.UnaryOps = s.UnaryOps
+	c.Info.CastTargets = s.CastTargets
+	c.Info.IsChecks = s.IsChecks
+	c.Info.AsChecks = s.AsChecks
+	c.Info.Coalesce = s.Coalesce
+	c.Info.OptionalChains = s.OptionalChains
+	c.Info.NameOf = s.NameOf
+	c.Info.ReflectTypes = s.ReflectTypes
+	c.Info.CatchTypes = s.CatchTypes
+	c.Info.ParamVars = s.ParamVars
+}
+
+func instKey(fn *FuncInfo, args []*types.Type) string {
+	var b strings.Builder
+	if fn != nil {
+		b.WriteString(fn.Name)
+		b.WriteByte('@')
+		if fn.Mod != nil {
+			b.WriteString(fn.Mod.Path)
+		}
+	}
+	for _, a := range args {
+		b.WriteByte(':')
+		if a != nil {
+			b.WriteString(a.String())
+		}
+	}
+	return b.String()
+}
+
+// recheckGenericInstantiations re-checks generic function bodies with concrete
+// type arguments so operators and member uses are validated at the instantiation site.
+func (c *Checker) recheckGenericInstantiations() {
+	type inst struct {
+		fn   *FuncInfo
+		args []*types.Type
+	}
+	seen := map[string]bool{}
+	var list []inst
+	add := func(fn *FuncInfo, args []*types.Type) {
+		if fn == nil || fn.Decl == nil || len(args) == 0 {
+			return
+		}
+		origin := fn
+		if fn.GenericOrigin != nil {
+			origin = fn.GenericOrigin
+		}
+		tps := origin.Decl.TypeParams
+		if len(tps) == 0 && origin.Receiver != nil {
+			tps = origin.Receiver.TypeParams
+		}
+		if len(tps) == 0 {
+			return
+		}
+		key := instKey(origin, args)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		list = append(list, inst{fn: origin, args: args})
+	}
+	for _, ci := range c.Info.Calls {
+		if ci == nil {
+			continue
+		}
+		if ci.Func != nil {
+			add(ci.Func, ci.TypeArgs)
+		}
+		if ci.Method != nil {
+			args := ci.TypeArgs
+			if len(args) == 0 && ci.RecvType != nil {
+				args = ci.RecvType.Args
+			}
+			add(ci.Method, args)
+		}
+	}
+	if len(list) == 0 {
+		return
+	}
+	snap := c.snapshotInfoMaps()
+	savedChecked := c.checked
+	c.checked = map[*FuncInfo]bool{}
+	for _, it := range list {
+		// Drop cached expression types so each instantiation substitutes its own type arguments.
+		c.restoreInfoMaps(newInfo(c.Diag))
+		fn := it.fn
+		if fn.Decl == nil || fn.Decl.Body == nil {
+			continue
+		}
+		savedTP := c.typeParams
+		savedSubst := c.genericSubst
+		savedMod := c.mod
+		c.mod = fn.Mod
+		if fn.Mod != nil {
+			c.file = fn.Mod.File
+		}
+		c.typeParams = map[string]*types.Type{}
+		c.genericSubst = map[string]*types.Type{}
+		tps := fn.Decl.TypeParams
+		if len(tps) == 0 && fn.Receiver != nil {
+			tps = fn.Receiver.TypeParams
+		}
+		for i, tp := range tps {
+			if i < len(it.args) {
+				c.typeParams[tp.Name] = it.args[i]
+				c.genericSubst[tp.Name] = it.args[i]
+			}
+		}
+		c.checkFuncBodyInner(fn)
+		c.typeParams = savedTP
+		c.genericSubst = savedSubst
+		c.mod = savedMod
+	}
+	c.checked = savedChecked
+	c.restoreInfoMaps(snap)
 }

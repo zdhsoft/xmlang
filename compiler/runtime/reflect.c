@@ -1,8 +1,6 @@
 /* Runtime reflection objects and metadata tables. Included from runtime.c. */
 
-void xm_fiber_yield(void) {
-    /* Cooperative yield placeholder: the current Promise model is synchronous. */
-}
+/* Fiber yield is implemented in fiber.c. */
 
 typedef struct XmReflectTypeMeta XmReflectTypeMeta;
 typedef struct XmReflectFieldMeta XmReflectFieldMeta;
@@ -48,6 +46,8 @@ struct XmReflectTypeMeta {
     int64_t member_count;
     char **decorators;
     int64_t decorator_count;
+    void *typeinfo;
+    int64_t alloc_size;
 };
 
 typedef struct XmReflectType {
@@ -401,6 +401,41 @@ void *xm_reflect_field(void *recv, XmString *name) {
     return xm_box_obj_unknown(NULL);
 }
 
+void *xm_reflect_method(void *recv, XmString *name) {
+    void *obj = xm_reflect_unwrap(recv);
+    if (!xm_is_rtype(obj) || !name) return xm_box_obj_unknown(NULL);
+    XmReflectType *t = (XmReflectType *)obj;
+    XmReflectTypeMeta *m = xm_rmeta_get(t->type_id, 0);
+    if (!m) return xm_box_obj_unknown(NULL);
+    for (int64_t i = 0; i < m->method_count; i++) {
+        if (name->data && strcmp(m->methods[i].name, name->data) == 0) {
+            XmReflectMethod *f = xm_rmethod_new(t->type_id, i, t->target);
+            void *box = xm_box_obj_unknown(f);
+            xm_release(f);
+            return box;
+        }
+    }
+    return xm_box_obj_unknown(NULL);
+}
+
+void xm_reflect_register_layout(int64_t type_id, void *typeinfo, int64_t alloc_size) {
+    XmReflectTypeMeta *m = xm_rmeta_get(type_id, 1);
+    m->typeinfo = typeinfo;
+    m->alloc_size = alloc_size;
+}
+
+void *xm_reflect_create(void *recv) {
+    void *obj = xm_reflect_unwrap(recv);
+    int64_t tid = xm_reflect_tid_of(obj);
+    XmReflectTypeMeta *m = xm_rmeta_get(tid, 0);
+    if (!m || !m->typeinfo) return xm_box_obj_unknown(NULL);
+    int64_t sz = m->alloc_size > 0 ? m->alloc_size : 16;
+    void *inst = xm_alloc(sz, (XmTypeInfo *)m->typeinfo);
+    void *box = xm_box_ref(tid, inst);
+    xm_release(inst);
+    return box;
+}
+
 XmVector *xm_reflect_methods(void *recv) {
     void *obj = xm_reflect_unwrap(recv);
     XmVector *v = xm_vec_new(8, 1);
@@ -554,11 +589,8 @@ XmString *xm_reflect_field_tag(void *recv, XmString *key) {
     XmReflectFieldMeta *fm = &m->fields[f->index];
     for (int64_t i = 0; i < fm->tag_count; i++) {
         if (strcmp(fm->tags[i].key, key->data) == 0) {
-            /* tag values may be `name` or `name,omitempty`; return the first segment. */
             const char *v = fm->tags[i].value ? fm->tags[i].value : "";
-            const char *comma = strchr(v, ',');
-            if (!comma) return xm_str_cstr(v);
-            return xm_str_new(v, (int64_t)(comma - v));
+            return xm_str_cstr(v);
         }
     }
     return xm_str_cstr("");

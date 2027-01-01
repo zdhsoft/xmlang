@@ -10,7 +10,7 @@
 - 类型别名是 C++ 风格真别名，不是新类型
 - `struct` 全 public，可有成员方法/构造/模板，方法非虚，不支持派生；`class` 支持方法/构造/析构/单继承，用 `impl:` 实现接口；接口只做编译期实现检查，支持接口类型变量、参数、返回值和字段；`error` 也须 `impl: error`；`class`/`struct` 支持 `init` 初始化块
 - 简化泛型 + 约束；反射、装饰器、字段 tag
-- 纤程并发（Go 调度理念 + Node.js Promise 风格）
+- goroutine 并发，对齐 Go：关键字 `go` / `chan` / `select`；调度、`GOMAXPROCS` 与初始线程也按 Go；I/O 使用普通同步写法
 - 直接生成 LLVM IR
 - 构建产物为单一独立可执行文件（类似 Go 的 `go build`），内嵌运行时与标准库，无需额外运行时或动态库
 - 支持直接执行和 REPL（类似 Node.js）
@@ -196,7 +196,7 @@ xmcpp/
 
 ## 当前状态
 
-语言设计已基本完成（规范、需求、语法糖文档已对齐）。默认库源码位于 `langlib/`，全部用 xmcpp 实现。控制台按 Go 的分层对接系统：当前先完成 macOS（libSystem），Linux 与 Windows 保留同一接口。
+语言设计已基本完成（规范、需求、语法糖文档已对齐）。并发模型对齐 Go goroutine，关键字为 `go` / `chan` / `select`；调度与初始线程也按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程）。默认库源码位于 `langlib/`，全部用 xmcpp 实现。控制台按 Go 的分层对接系统：当前先完成 macOS（libSystem），Linux 与 Windows 保留同一接口。编译器与运行时仍保留旧的 async/Promise 实现，尚未改到新并发模型。
 
 第一版目标：用 Go 实现能编译并运行最简单程序的编译器。
 

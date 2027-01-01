@@ -575,15 +575,15 @@ function inferExpr(model, start, end, depthGuard) {
   if (depthGuard > 12) return null;
   const tokens = model.tokens;
   const text = model.text;
-  // 去掉开头的多余 token（如 `return`、`await`）
+  // 去掉开头的多余 token（如 `return`、`<-`）
   while (start < end) {
     const x = tokens[start].text;
-    if (x === 'return' || x === 'throw' || x === 'defer' || x === 'yield') { start++; continue; }
-    if (x === 'await') {
+    if (x === 'return' || x === 'throw' || x === 'defer' || x === 'go') { start++; continue; }
+    if (x === '<-') {
       const inner = inferExpr(model, start + 1, end, depthGuard + 1);
       if (inner) {
         const p = typeUtils.parseTypeString(inner.type);
-        if (p.base === 'Promise' && p.args.length) return { type: p.args[0] === 'void' ? 'void' : p.args[0] };
+        if ((p.base === 'chan' || p.base === 'chan<-') && p.args.length) return { type: p.args[0] };
       }
       return inner;
     }
@@ -946,7 +946,7 @@ function parsePrimaryType(model, i, end, depthGuard) {
 
   // 数组/向量/映射等初始化列表字面量：类型名开头
   // 内置类型构造：vector<i32>{...} / vector<i32>(...) / map<string,i32>{...}
-  if (t.kind === 'ident' || t.kind === 'keyword' || builtins.TYPE_MAP.has(t.text) || t.text === 'Promise') {
+  if (t.kind === 'ident' || t.kind === 'keyword' || builtins.TYPE_MAP.has(t.text) || t.text === 'chan') {
     const word = t.text;
     // this
     if (word === 'this') {
@@ -966,7 +966,7 @@ function parsePrimaryType(model, i, end, depthGuard) {
       }
       return { type: 'unknown', next: i + 1 };
     }
-    // 先看泛型参数： vector<i32> / Promise<i32>
+    // 先看泛型参数： vector<i32> / chan<i32>
     let j = i + 1;
     let typeStr = word;
     if (tokens[j] && tokens[j].text === '<') {
@@ -979,7 +979,7 @@ function parsePrimaryType(model, i, end, depthGuard) {
     }
     // 类型构造 T(...) / T{...} 与函数调用 foo(...)
     if (tokens[j] && (tokens[j].text === '(' || tokens[j].text === '{')) {
-      const isTypeConstruct = isKnownTypeName(model, typeUtils.parseTypeString(typeStr).base) || typeUtils.parseTypeString(typeStr).base === 'Promise';
+      const isTypeConstruct = isKnownTypeName(model, typeUtils.parseTypeString(typeStr).base) || typeUtils.parseTypeString(typeStr).base === 'chan';
       const sym = resolveIdentifier(model, word, t.start);
       // 若符号是函数/变量，则一定是调用而不是类型构造
       if (isTypeConstruct && !(sym && (sym.kind === 'function' || sym.kind === 'method' || sym.kind === 'variable'))) {
@@ -1052,9 +1052,6 @@ function getBuiltinTypeMethods(typeStr) {
   // 内建类型方法
   if (builtins.BUILTIN_METHODS[base]) {
     return { kind: 'builtin', base, args: p.args, methods: builtins.BUILTIN_METHODS[base] };
-  }
-  if (base === 'Promise' && builtins.STATIC_METHODS.Promise) {
-    return { kind: 'builtin-static', base, args: p.args, methods: builtins.STATIC_METHODS.Promise };
   }
   return null;
 }
@@ -1213,16 +1210,8 @@ function resolveMemberType(model, displayType, memberName, opts) {
       return metaMethodToResult(m, map);
     }
   }
-  if (base === 'Promise') {
-    // 静态方法（Promise<T>.resolve）
-    const st = builtins.STATIC_METHODS.Promise || [];
-    const sm = st.find((x) => x.name === memberName);
-    if (sm) {
-      const map = {};
-      if (p.args[0]) map.T = p.args[0];
-      return metaMethodToResult(sm, map);
-    }
-    const inst = builtins.BUILTIN_METHODS.Promise || [];
+  if (base === 'chan') {
+    const inst = builtins.BUILTIN_METHODS.chan || [];
     const im = inst.find((x) => x.name === memberName);
     if (im) {
       const map = {};
@@ -1369,7 +1358,6 @@ function resolveTypeMember(model, typeDecl, parsedType, memberName) {
 function buildSubstitutedSignature(m, ret, params, genericMap) {
   const bits = [];
   if (m.static) bits.push('static');
-  if (m.async) bits.push('async');
   const prefix = bits.length ? bits.join(' ') + ' ' : '';
   const pstr = (params || []).map((p) => {
     if (p.variadic) return `...${p.name || 'args'}`;
@@ -1528,7 +1516,7 @@ function listTypeMembers(model, displayType) {
     if (p.args[0]) genericMap.K = p.args[0];
     if (p.args[1]) genericMap.V = p.args[1];
   }
-  if (p.base === 'Promise' && p.args[0]) genericMap.T = p.args[0];
+  if (p.base === 'chan' && p.args[0]) genericMap.T = p.args[0];
   if (p.base === 'entry') {
     if (p.args[0]) genericMap.K = p.args[0];
     if (p.args[1]) genericMap.V = p.args[1];
@@ -1549,17 +1537,6 @@ function listTypeMembers(model, displayType) {
         params,
         meta: m,
         insertParams: true,
-      });
-    }
-  }
-  // Promise 静态方法
-  if (p.base === 'Promise') {
-    for (const m of builtins.STATIC_METHODS.Promise || []) {
-      const ret = typeUtils.substituteType(m.returnType, genericMap);
-      const params = (m.params || []).map((pp) => ({ ...pp, type: typeUtils.substituteType(pp.type, genericMap) }));
-      out.push({
-        name: m.name, kind: 'method', detail: buildMetaSig(m, ret, params) + '（静态）',
-        documentation: m.documentation || '', returnType: ret, params, meta: m, static: true, insertParams: true,
       });
     }
   }
@@ -1764,7 +1741,7 @@ function findExprStartBefore(model, end) {
 }
 
 function isStatementKeyword(x) {
-  return ['return', 'if', 'else', 'while', 'for', 'switch', 'case', 'throw', 'defer', 'yield', 'out', 'break', 'continue', 'catch', 'await', 'in', 'auto', 'const', 'static', 'export', 'import', 'where', 'public', 'private', 'protected', 'new'].includes(x);
+  return ['return', 'if', 'else', 'while', 'for', 'switch', 'select', 'case', 'throw', 'defer', 'go', 'out', 'break', 'continue', 'catch', 'in', 'auto', 'const', 'static', 'export', 'import', 'where', 'public', 'private', 'protected', 'new'].includes(x);
 }
 
 // 收集函数调用上下文（用于 SignatureHelp）

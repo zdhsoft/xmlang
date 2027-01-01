@@ -258,6 +258,8 @@ func Build(entry string, opts Options) *Result {
 	args := []string{
 		opt,
 		"-Wno-override-module",
+		"-Wno-deprecated-declarations",
+		"-D_XOPEN_SOURCE=700",
 		"-DXMCPP_RUNTIME_HAS_SYSCALL",
 		llPath,
 		rtC,

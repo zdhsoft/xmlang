@@ -34,9 +34,9 @@ void render(Drawable d) {                 // 接口类型作参数
 }
 
 void main() {
-    Drawable d = Circle(2.0);             // 接口类型作变量
+    Drawable d = Circle{2.0};             // 接口类型作变量
     render(d);
 
-    Printable p = ColoredCircle(1.0);     // 派生类自动获得 Printable
+    Printable p = ColoredCircle{1.0};     // 派生类自动获得 Printable
     println(p.to_string());
 }

@@ -1,5 +1,10 @@
 // std.json：基于反射与字段 tag 的 JSON 序列化/反序列化。
 
+export i32 runtime_json_is_seq(unknown v);
+export i32 runtime_json_seq_len(unknown v);
+export unknown runtime_json_seq_get(unknown v, i32 idx);
+export void runtime_json_fill_seq(string text, unknown dest);
+
 export string to_json(unknown v) {
     return encode_unknown(v);
 }
@@ -10,7 +15,18 @@ export T from_json<T>(string text) {
     if (boxed.is<string>() || boxed.is<bool>() || boxed.is<i32>() || boxed.is<i64>() || boxed.is<f64>()) {
         return parse_primitive<T>(text);
     }
+    if (runtime_json_is_seq(boxed) != 0) {
+        runtime_json_fill_seq(text, boxed);
+        return out;
+    }
     auto info = reflect(out);
+    if (info.is_class()) {
+        auto created = reflect(T).create();
+        optional<T> opt = created.as<T>();
+        out = opt.value();
+        boxed = unknown(out);
+        info = reflect(out);
+    }
     if (info.is_struct() || info.is_class()) {
         decode_object(info, text);
         return out;
@@ -88,11 +104,27 @@ string encode_unknown(unknown v) {
         optional<f64> n = v.as<f64>();
         return `${n.value()}`;
     }
+    if (runtime_json_is_seq(v) != 0) {
+        return encode_seq(v);
+    }
     auto info = reflect(v);
     if (info.is_struct() || info.is_class()) {
         return encode_object(info);
     }
     return quote(v.to_string());
+}
+
+string encode_seq(unknown v) {
+    string out = "[";
+    i32 n = runtime_json_seq_len(v);
+    i32 i = 0;
+    while (i < n) {
+        if (i > 0) { out = out + ","; }
+        out = out + encode_unknown(runtime_json_seq_get(v, i));
+        i += 1;
+    }
+    out = out + "]";
+    return out;
 }
 
 string encode_object(unknown info) {

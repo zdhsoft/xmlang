@@ -1113,11 +1113,15 @@ func (p *Parser) parseTypeRef() *ast.TypeRef {
 	p.pos++
 	tr.Kind = ast.TypeNamed
 	tr.Name = start.Lit
-	// Qualified name e.g. `std.io.File` or `mod.Type`.
-	for p.at(lexer.TokDot) && (p.peek(1).Kind == lexer.TokIdent || lexer.IsTypeKeyword(p.peek(1).Kind)) {
-		p.pos++
-		tr.Name = xm.StringCat(tr.Name, ".", p.tok().Lit)
-		p.pos++
+	// Qualified name e.g. `std.io.File` or `mod.Type`. Builtin type keywords
+	// such as `Promise` keep a following `.member` as a static method access
+	// (`Promise.all(...)`).
+	if start.Kind == lexer.TokIdent {
+		for p.at(lexer.TokDot) && (p.peek(1).Kind == lexer.TokIdent || lexer.IsTypeKeyword(p.peek(1).Kind)) {
+			p.pos++
+			tr.Name = xm.StringCat(tr.Name, ".", p.tok().Lit)
+			p.pos++
+		}
 	}
 	// Module-qualified `mod.Type<T>` can also use `::`.
 	for p.at(lexer.TokColonColon) && p.peek(1).Kind == lexer.TokIdent {

@@ -58,19 +58,17 @@ func (g *gen) emitReflectMethod(x *ast.CallExpr, recv, name string, resT *types.
 		}
 		fn := "xm_reflect_field"
 		if name == "method" {
-			fn = "xm_reflect_field" // method objects reuse FieldInfo-like lookup by name via methods vector
-			_ = fn
-			r := c.temp()
-			// methods() then scan by name is done in runtime field() equivalent:
-			c.emit(xm.StringCat("  ", r, " = call ptr @xm_reflect_field(ptr ", recv, ", ptr ", arg, ")"))
-			g.dropRef(recv)
-			g.dropRef(arg)
-			return r, types.Unknown, true
+			fn = "xm_reflect_method"
 		}
 		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @xm_reflect_field(ptr ", recv, ", ptr ", arg, ")"))
+		c.emit(xm.StringCat("  ", r, " = call ptr @", fn, "(ptr ", recv, ", ptr ", arg, ")"))
 		g.dropRef(recv)
 		g.dropRef(arg)
+		return r, types.Unknown, true
+	case "create":
+		r := c.temp()
+		c.emit(xm.StringCat("  ", r, " = call ptr @xm_reflect_create(ptr ", recv, ")"))
+		g.dropRef(recv)
 		return r, types.Unknown, true
 	case "type":
 		r := c.temp()
@@ -255,6 +253,7 @@ func (g *gen) emitReflectRegistrar(c *fnCtx, data *strings.Builder) {
 		}
 		nsym := g.cstrGlobal(data, xm.StringCat(".rtn_", g.sanitize(td.Name), "_", xm.I(td.TypeID)), td.Name)
 		c.emit(xm.StringCat("  call void @xm_reflect_register_type(i64 ", xm.I(td.TypeID), ", ptr @", nsym, ", i64 ", xm.I(kind), ")"))
+		c.emit(xm.StringCat("  call void @xm_reflect_register_layout(i64 ", xm.I(td.TypeID), ", ptr @", g.typeInfoSym(td), ", i64 ", xm.I(g.slotBytes(td)), ")"))
 		if td.Class != nil {
 			for _, d := range td.Class.Decorators {
 				dsym := g.cstrGlobal(data, xm.StringCat(".rdec_", g.sanitize(td.Name), "_", g.sanitize(d.Name)), d.Name)
@@ -309,6 +308,7 @@ func (g *gen) emitReflectRegistrar(c *fnCtx, data *strings.Builder) {
 		}
 		nsym := g.cstrGlobal(data, xm.StringCat(".rtn_", g.sanitize(td.Name), "_", xm.I(td.TypeID)), td.Name)
 		c.emit(xm.StringCat("  call void @xm_reflect_register_type(i64 ", xm.I(td.TypeID), ", ptr @", nsym, ", i64 ", xm.I(kind), ")"))
+		c.emit(xm.StringCat("  call void @xm_reflect_register_layout(i64 ", xm.I(td.TypeID), ", ptr @", g.typeInfoSym(td), ", i64 ", xm.I(g.slotBytes(td)), ")"))
 		for _, f := range td.AllFields {
 			if f == nil || f.Static {
 				continue

@@ -218,11 +218,11 @@
     },
     "builtin-functions": {
       "name": "support.function.builtin.xmcpp",
-      "match": "\\b(?:reflect|nameof|feature)\\b(?=\\s*\\()"
+      "match": "\\b(?:reflect|nameof|feature|make|close)\\b(?=\\s*\\()"
     },
     "control-keywords": {
       "name": "keyword.control.xmcpp",
-      "match": "\\b(?:if|else|while|do|for|switch|case|default|break|continue|out|return|defer|try|catch|finally|throw|yield)\\b"
+      "match": "\\b(?:if|else|while|do|for|switch|case|default|break|continue|out|return|defer|try|catch|finally|throw|go|select)\\b"
     },
     "import-keywords": {
       "name": "keyword.control.import.xmcpp",
@@ -230,11 +230,11 @@
     },
     "modifier-keywords": {
       "name": "storage.modifier.xmcpp",
-      "match": "\\b(?:module|const|auto|static|public|protected|private|override|virtual|final|impl|init|operator|where|async|await)\\b"
+      "match": "\\b(?:module|const|auto|static|public|protected|private|override|virtual|final|impl|init|operator|where)\\b"
     },
     "type-keywords": {
       "name": "storage.type.primitive.xmcpp",
-      "match": "\\b(?:void|bool|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|byte|char|f64|decimal|string|int|uint|array|vector|map|set|optional|unknown|error|Promise)\\b"
+      "match": "\\b(?:void|bool|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|byte|char|f64|decimal|string|int|uint|array|vector|map|set|optional|unknown|error|chan)\\b"
     },
     "boolean-constants": {
       "name": "constant.language.boolean.xmcpp",
@@ -277,7 +277,7 @@
     },
     "operators": {
       "name": "keyword.operator.xmcpp",
-      "match": "(?:<<=|>>=|\\.\\.\\.|\\.\\.=|\\.\\.|::|:=|\\?\\.|\\?\\?|->|\\.\\*|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<|>>|[+\\-*/%&|^~!<>=?:])"
+      "match": "(?:<<=|>>=|\\.\\.\\.|\\.\\.=|\\.\\.|::|:=|\\?\\.|\\?\\?|<-|->|\\.\\*|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<|>>|[+\\-*/%&|^~!<>=?:])"
     },
     "punctuation": {
       "patterns": [

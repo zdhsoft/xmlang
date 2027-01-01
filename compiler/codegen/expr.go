@@ -1519,6 +1519,9 @@ func (g *gen) wrapPromise(val string, elem *types.Type) string {
 	if elem == nil || elem.Kind == types.KindVoid {
 		box = "null"
 	} else {
+		if val == "" {
+			val = zeroLL(g.llType(elem))
+		}
 		box = g.boxValue(val, elem)
 	}
 	r := c.temp()
@@ -2649,6 +2652,7 @@ func (g *gen) emitSeqLiteral(x *ast.InitListExpr, target *types.Type) (string, *
 		}
 		container = c.temp()
 		c.emit(xm.StringCat("  ", container, " = call ptr @xm_array_new(i64 ", xm.I(n), ", i64 ", xm.I(elemSizeOf(elemT)), ", i64 ", xm.I(boolInt(isRefType(elemT))), ")"))
+		c.emit(xm.StringCat("  call void @xm_array_set_tid(ptr ", container, ", i64 ", xm.I(runtimeTypeID(elemT)), ")"))
 		for i, el := range x.Elems {
 			v, vt := g.expr(el.Value)
 			v = g.convert(v, vt, elemT, el.Value)
@@ -2658,6 +2662,7 @@ func (g *gen) emitSeqLiteral(x *ast.InitListExpr, target *types.Type) (string, *
 	default:
 		container = c.temp()
 		c.emit(xm.StringCat("  ", container, " = call ptr @xm_vec_new(i64 ", xm.I(elemSizeOf(elemT)), ", i64 ", xm.I(boolInt(isRefType(elemT))), ")"))
+		c.emit(xm.StringCat("  call void @xm_vec_set_tid(ptr ", container, ", i64 ", xm.I(runtimeTypeID(elemT)), ")"))
 		for _, el := range x.Elems {
 			if el.Spread {
 				g.spreadIntoSeq(container, types.KindVector, elemT, el.Value)
@@ -3091,6 +3096,18 @@ func (g *gen) emitReflect(x *ast.ReflectExpr) (string, *types.Type) {
 		rt := g.info.ReflectTypes[x]
 		if rt == nil {
 			rt = g.resolveReflectType(x)
+		}
+		rt = g.subst(rt)
+		if rt != nil && rt.Kind == types.KindUnknown && rt.Name != "" {
+			key := rt.Name
+			if len(key) > 0 && key[0] == '#' {
+				key = key[1:]
+			}
+			if g.curSubst != nil {
+				if sub, ok := g.curSubst[key]; ok {
+					rt = sub
+				}
+			}
 		}
 		tid := runtimeTypeID(rt)
 		nm := "unknown"
@@ -3984,6 +4001,8 @@ func (g *gen) emitBuiltinCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		return g.emitAsCheck(v, rt, ci.Target, x)
 	case "promise.resolve", "promise.reject":
 		return g.emitPromiseFactory(x, ci, name == "promise.reject", resT)
+	case "promise.all":
+		return g.emitPromiseAll(x, resT)
 	case "enum.type_name":
 		td := ci.TypeDef
 		nm := ""
@@ -4006,7 +4025,7 @@ func (g *gen) emitPromiseFactory(x *ast.CallExpr, ci *checker.CallInfo, reject b
 	box := "null"
 	if len(x.Args) > 0 {
 		v, vt := g.expr(x.Args[0].Value)
-		if elem.Kind != types.KindUnknown && elem.Kind != types.KindVoid {
+		if !reject && elem.Kind != types.KindUnknown && elem.Kind != types.KindVoid {
 			v = g.convert(v, vt, elem, x.Args[0].Value)
 			vt = elem
 		}
@@ -5059,23 +5078,81 @@ func (g *gen) emitOptionalMethod(x *ast.CallExpr, recv string, rt *types.Type, n
 }
 
 func (g *gen) emitPromiseMethod(x *ast.CallExpr, recv, name string, resT *types.Type) (string, *types.Type) {
-	// Synchronous Promise execution model: `then` invokes callback immediately
-	// if fulfilled, returns the callback result wrapped in Promise.
 	c := g.curFn
-	if name == "then" && len(x.Args) == 1 {
+	if (name == "then" || name == "catch") && len(x.Args) == 1 {
 		fnVal, ft := g.expr(x.Args[0].Value)
-		val := c.temp()
-		c.emit(xm.StringCat("  ", val, " = call ptr @xm_promise_await(ptr ", recv, ")"))
-		rv, _ := g.invokeClosureRaw1(fnVal, ft, val)
-		g.dropRef(val)
+		st := c.temp()
+		c.emit(xm.StringCat("  ", st, " = call i64 @xm_promise_state(ptr ", recv, ")"))
+		rejected := c.temp()
+		c.emit(xm.StringCat("  ", rejected, " = icmp eq i64 ", st, ", 2"))
+		outSlot := c.temp()
+		c.emit(xm.StringCat("  ", outSlot, " = alloca ptr"))
+		rejL := c.label("promise_rej")
+		okL := c.label("promise_ok")
+		doneL := c.label("promise_done")
+		c.emit(xm.StringCat("  br i1 ", rejected, ", label %", rejL, ", label %", okL))
+		if name == "then" {
+			c.emit(xm.StringCat(rejL, ":"))
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", recv, ")"))
+			c.emit(xm.StringCat("  store ptr ", recv, ", ptr ", outSlot))
+			c.emit(xm.StringCat("  br label %", doneL))
+			c.emit(xm.StringCat(okL, ":"))
+			val := c.temp()
+			c.emit(xm.StringCat("  ", val, " = call ptr @xm_promise_await(ptr ", recv, ")"))
+			rv, rvt := g.invokeClosureRaw1(fnVal, ft, val)
+			boxed := rv
+			if rvt != nil && rvt.Kind != types.KindUnknown && rvt.Kind != types.KindVoid {
+				boxed = g.boxValue(rv, rvt)
+			}
+			res := c.temp()
+			c.emit(xm.StringCat("  ", res, " = call ptr @xm_promise_resolve(ptr ", boxed, ")"))
+			c.emit(xm.StringCat("  store ptr ", res, ", ptr ", outSlot))
+			g.dropRef(val)
+			c.emit(xm.StringCat("  br label %", doneL))
+		} else {
+			c.emit(xm.StringCat(rejL, ":"))
+			errBox := c.temp()
+			c.emit(xm.StringCat("  ", errBox, " = call ptr @xm_promise_error_box(ptr ", recv, ")"))
+			rv, rvt := g.invokeClosureRaw1(fnVal, ft, errBox)
+			boxed := rv
+			if rvt != nil && rvt.Kind != types.KindUnknown && rvt.Kind != types.KindVoid {
+				boxed = g.boxValue(rv, rvt)
+			}
+			res := c.temp()
+			c.emit(xm.StringCat("  ", res, " = call ptr @xm_promise_resolve(ptr ", boxed, ")"))
+			c.emit(xm.StringCat("  store ptr ", res, ", ptr ", outSlot))
+			c.emit(xm.StringCat("  br label %", doneL))
+			c.emit(xm.StringCat(okL, ":"))
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", recv, ")"))
+			c.emit(xm.StringCat("  store ptr ", recv, ", ptr ", outSlot))
+			c.emit(xm.StringCat("  br label %", doneL))
+		}
+		c.emit(xm.StringCat(doneL, ":"))
+		out := c.temp()
+		c.emit(xm.StringCat("  ", out, " = load ptr, ptr ", outSlot))
 		g.dropRef(fnVal)
 		g.dropRef(recv)
-		res := c.temp()
-		c.emit(xm.StringCat("  ", res, " = call ptr @xm_promise_resolve(ptr ", rv, ")"))
-		return res, resT
+		return out, resT
 	}
 	g.dropRef(recv)
 	return zeroLL(g.llType(resT)), resT
+}
+
+func (g *gen) emitPromiseAll(x *ast.CallExpr, resT *types.Type) (string, *types.Type) {
+	c := g.curFn
+	if len(x.Args) == 0 {
+		empty := c.temp()
+		c.emit(xm.StringCat("  ", empty, " = call ptr @xm_vec_new(i64 8, i64 1)"))
+		box := g.boxValue(empty, types.Vector(types.Unknown))
+		p := c.temp()
+		c.emit(xm.StringCat("  ", p, " = call ptr @xm_promise_resolve(ptr ", box, ")"))
+		return p, resT
+	}
+	v, vt := g.expr(x.Args[0].Value)
+	r := c.temp()
+	c.emit(xm.StringCat("  ", r, " = call ptr @xm_promise_all(ptr ", v, ")"))
+	g.dropTmp(v, vt)
+	return r, resT
 }
 
 func (g *gen) invokeClosureRaw1(fnVal string, ft *types.Type, val string) (string, *types.Type) {

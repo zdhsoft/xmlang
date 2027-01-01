@@ -25,7 +25,7 @@ struct Point {
 };
 
 void main() {
-    auto c = Counter(-3);                 // init 把负值纠正为 0
+    auto c = Counter{-3};                 // init 把负值纠正为 0
     auto p = Point{-1.0, 2.0};            // 先写入 x/y，再执行 init
     println(c.value);
     println(p.x);

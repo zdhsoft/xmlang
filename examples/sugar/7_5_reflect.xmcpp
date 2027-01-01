@@ -31,7 +31,7 @@ void main() {
     x_field.set(10.0);
     println(p.x);                         // 10.0
 
-    auto c = Counter(0);
+    auto c = Counter{0};
     auto cinfo = reflect(c);
 
     for (auto m : cinfo.methods()) {

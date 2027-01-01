@@ -18,7 +18,7 @@
 - 直接生成 LLVM IR
 - 构建产物为单一独立可执行文件（类似 Go 的 `go build`），内嵌运行时与用到的标准库，不依赖额外运行时或动态库
 - 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算）
-- 纤程并发（Go 调度理念 + Node.js Promise 风格）
+- goroutine 并发，完全对齐 Go：关键字 `go` / `chan` / `select`；调度器、`GOMAXPROCS` 与初始线程也按 Go；I/O 使用普通同步写法
 - 优先简单、可预测、易于实现
 
 ---
@@ -117,6 +117,7 @@ export { add, sub };
 | `vector<T>` | 动态数组 |
 | `map<K, V>` | 哈希映射 |
 | `set<T>` | 哈希集合 |
+| `chan<T>` | Go 风格通道 |
 | `optional<T>` | 可选值（值或空） |
 | `unknown` | 动态类型 |
 | `error` | 内建错误接口（`i32 code(); string message();`） |
@@ -137,7 +138,7 @@ type PointList = vector<Point>;
 - 别名与底层类型完全等同，可互换用于声明、赋值、重载决议、转换和泛型实例化
 - 与 Go 不同：Go 的 `type UserId i64` 会创建新的具名类型；xmcpp 的 `type UserId = i64` 仍是 `i64`
 - 别名不能自己新增方法、构造函数或运算符；这些能力属于底层类型
-- 可为内建类型、容器、`struct`、`class`、`interface`、`enum`、指针及其他别名起别名
+- 可为内建类型、容器、`chan<T>`、`struct`、`class`、`interface`、`enum`、指针及其他别名起别名
 - 别名循环是编译错误
 - 泛型类型别名 v0.2 不支持
 - 详见 `language-spec.md` §2.6。
@@ -153,7 +154,7 @@ type PointList = vector<Point>;
   - `contains(sub)` / `starts_with(prefix)` / `ends_with(suffix)` / `index_of(sub)`
   - `split(sep)` / `trim()` / `to_lower()` / `to_upper()` / `replace(old, new)`
 - 索引 `s[i]` 返回 `char`（只读），索引单位为 Unicode 码点；越界为运行时错误
-- 可安全跨纤程共享
+- 可安全跨 goroutine 共享
 
 ### 3.2 数组与集合
 
@@ -349,7 +350,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 
 - 所有用户数据在堆上（包括局部变量、临时值、引用类型参数与返回值）；调用栈只保存控制信息与引用句柄
 - 值类型：`bool`、定宽整数、`byte`、`char`、`f64`，具有值语义；实现可在证明安全时放入寄存器或内联
-- 引用类型：`string`、`decimal`、`array`、`vector`、`map`、`set`、`optional`、`unknown`、`struct`/`class` 对象、接口、函数引用、lambda、`Promise`；复制引用会递增引用计数，赋值/传参复制句柄（对象共享）
+- 引用类型：`string`、`decimal`、`array`、`vector`、`map`、`set`、`optional`、`unknown`、`chan<T>`、`struct`/`class` 对象、接口、函数引用、lambda；复制引用会递增引用计数，赋值/传参复制句柄（对象共享）
 - 引用计数管理引用类型（智能指针风格）；引用计数为 0 时释放对象
 - `string` 不可变 + Copy-on-Write；容器可变且按引用共享，提供 `clone()`
 - 线程本地分配（参考 tcmalloc）；跨线程共享对象时引用计数为原子操作
@@ -447,7 +448,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 - lambda：`[capture](params) -> ReturnType { body }`；捕获 `[]`、`[&]`、`[=]`、`[x, &y]`、`[this]`；返回类型可推断
 - 函数引用与成员函数引用：`&func`、`&Class::method`；成员函数引用用 `(obj.*ref)(args...)` 调用
 - 运算符重载：成员或自由函数，至少一个操作数为用户定义类型；内置类型运算符不可改变
-- 默认参数与命名参数 v0.2 不支持；支持函数前置声明
+- 支持默认参数；命名参数 v0.2 不支持；支持函数前置声明
 - 详见 `language-spec.md` §5.7、§5.8、§5.9、§7。
 
 ### 7.2 控制流
@@ -516,15 +517,28 @@ export T process<T>(T value) {
 
 ## 9. 并发模型
 
-- 只有纤程；工作线程数 = CPU 逻辑核心数；同时运行纤程数 ≤ 核心数
-- `async` 函数返回 `Promise<T>`；`async void` 返回 `Promise<void>`
-- `await` 只能出现在 `async` 函数、`async` lambda 和 `main` 中（`main` 作为纤程入口可直接 `await`）
-- `await promise` 挂起当前纤程直到 Promise 完成；只挂起纤程，不阻塞工作线程
-- Promise API：`Promise<T>.resolve(v)`、`Promise<T>.reject(e)`、`p.then(onFulfilled)`、`p.catch(onRejected)`、`Promise.all(vector<Promise<T>>)`；v0.2 不支持取消/超时
-- `await` 被拒绝的 Promise 时，在 `await` 处抛出异常，可用 `try`/`catch` 捕获
-- `yield;` 显式让出当前纤程；`await` 点、阻塞操作也会让出
-- 纤程间通信优先使用 `Promise` 或只读共享引用类型；v0.2 不提供 channel 和内置锁原语，禁止无同步的并发写共享对象
-- 线程池：启动时按 CPU 核心数创建等量工作线程，协作式调度就绪纤程
+- 完全对齐 Go 的 goroutine：关键字 `go`、`chan`、`select`；去掉 `async`、`await`、`yield`、`Promise`
+- `go f(...)` 启动新的 goroutine；任意普通函数、方法和 lambda 都可以这样启动，没有函数颜色
+- `go` 调用的返回值被丢弃；要把结果传回，使用 channel
+- `chan<T>` 对应 Go 的 `chan T`；`<-chan<T>` 只收，`chan<-<T>` 只发
+- `make(chan<T>)` 创建无缓冲 channel；`make(chan<T>, n)` 创建容量为 `n` 的有缓冲 channel
+- `ch <- v` 发送；`<-ch` 接收；`auto [v, ok] = <-ch` 对应 Go 的 comma-ok 接收
+- `close(ch)` 关闭 channel；关闭后仍可取出剩余值，再接收得到零值和 `ok == false`
+- `for (auto v : ch)` 持续接收，直到 channel 关闭且取空
+- `select` 等待多个 channel 操作，规则与 Go 相同；可带 `default`
+- I/O、channel、`select` 在源码里写成普通阻塞调用
+- 网络 I/O 走 netpoller：只挂起当前 goroutine，工作线程去跑其他就绪 goroutine
+- 文件等阻塞系统调用对齐 Go：该 OS 线程可以在内核中阻塞，且不计入 `GOMAXPROCS`；运行时可再拉起线程继续跑其他 goroutine
+- 调度完全对齐 Go 的 G-M-P：G 是 goroutine，M 是 OS 线程，P 是执行用户代码所需的处理器上下文；P 的数量等于 `GOMAXPROCS`
+- `GOMAXPROCS`：环境变量为正整数时用该值，且不自动更新；否则默认取逻辑 CPU 数、进程 CPU 亲和性掩码数量，以及 Linux 上 cgroup CPU 配额/周期向上取整后的值三者的较小值；配额小于 2 时先提到 2；默认值不低于 2，除非逻辑 CPU 数或 CPU 亲和性掩码数量少于 2。未手动设置时，运行时最多每秒检查一次 CPU 数、亲和性或配额变化并刷新默认值，空闲时可更少
+- 初始线程对齐 Go：进程启动时只有主线程；启动时创建 `GOMAXPROCS` 个 P，主线程持有第一个 P；第一个 goroutine 完成运行时启动后进入用户 `main`
+- 额外工作线程按需创建，启动时不会按 CPU 数预创建线程池；另有一个不持有 P 的系统监控线程，职责对齐 Go 的 `sysmon`
+- 阻塞在系统调用中的线程不计入 `GOMAXPROCS`；OS 线程数可以超过 `GOMAXPROCS`，上限 10000
+- 每个 P 有本地运行队列，另有全局队列；空闲 P 按本地、全局、再从其他 P 偷约一半任务的顺序取活
+- goroutine 初始栈最小 2 KiB，按需复制增长；约 10 ms 未让出的 goroutine 由系统监控线程请求抢占
+- `main` 本身是一个 goroutine；`main` 返回后进程退出，不等待其他 goroutine
+- channel 是主要通信与同步原语；禁止无同步的并发写共享对象
+- `Mutex` / `WaitGroup` 等规划为 `std.sync`，对照 Go 的 `sync`，不是语言关键字
 - 详见 `language-spec.md` §14。
 
 ---
@@ -537,8 +551,7 @@ export T process<T>(T value) {
 - `catch` 按类型匹配，最派生类型优先；`catch (...)` 捕获所有且必须最后
 - `catch` 中可用 `throw;` 重新抛出当前异常
 - `finally` 无论正常返回、`return` 或异常都会执行，在匹配的 `catch` 之后、离开 try 语句之前执行
-- 异常时 `defer` 仍执行；未捕获异常终止当前纤程（在 `main` 中则终止程序）
-- `await` 被拒绝的 Promise 以异常形式在 `await` 处抛出
+- 异常时 `defer` 仍执行；未捕获异常终止当前 goroutine（在 `main` 中则终止程序）
 - 也允许函数返回 `[T, error]` 或 `optional<T>` 表示失败（三种风格并存）
 - 详见 `language-spec.md` §10。
 
@@ -766,7 +779,7 @@ public:
 };
 
 void main() {
-    auto b = Box<i32>();
+    auto b = Box<i32>{};
     b.show();                // __CLASS__ → "Box<i32>"
 }
 ```
@@ -806,7 +819,8 @@ void main() {
 - `std.string`：字符串工具（未内建部分）
 - `std.collections`：额外集合算法（`sort`、`reverse`、`find` 等）
 - `std.json`：基于反射与字段 tag 的 JSON 序列化/反序列化（`to_json`、`from_json<T>`）
-- `std.http`：HTTP 客户端（如 `http.get(url) -> Promise<Response>`；v0.2 可选/规划）
+- `std.http`：HTTP 客户端（如 `http.get(url) -> Response`；阻塞调用，挂起当前 goroutine；v0.2 可选/规划）
+- `std.sync`：`Mutex`、`WaitGroup` 等，对照 Go `sync`（规划）
 - `std.env`：`args() -> vector<string>`、`exit(code)`
 - `std.error`：`Error`、`IoError`
 
@@ -835,7 +849,7 @@ project/
 ### 16.2 程序入口
 
 - 程序从 `main` 函数开始执行
-- 允许的 `main` 签名：`void main()`、`i32 main()`，以及 `async void main()` / `async i32 main()`（`main` 作为纤程入口可直接使用 `await`）
+- 允许的 `main` 签名：`void main()`、`i32 main()`；`main` 本身作为 goroutine 运行
 - `i32 main()` 的返回值作为进程退出码（0 表示成功，非 0 表示失败）
 - 命令行参数通过 `std.env.args()` 获取
 
@@ -942,7 +956,7 @@ xmcpp build src/client.xmcpp src/server.xmcpp
 
 - 源文件扩展名：`.xmcpp`；def 文件扩展名：`.def`
 - 编译流程：`.xmcpp` → LLVM IR（`.ll`）→ 目标代码 → 链接（静态并入 xmcpp 运行时与所用标准库）→ 单一独立可执行文件
-- 编译产物类似 Go 的构建结果：每个入口生成一个可单独分发的可执行文件，内嵌运行时（引用计数、分配器、异常、纤程调度、Promise 等）与反射元数据；除操作系统基础系统库外不依赖任何外部运行时或动态库
+- 编译产物类似 Go 的构建结果：每个入口生成一个可单独分发的可执行文件，内嵌运行时（引用计数、分配器、异常、goroutine 调度、channel 等）与反射元数据；除操作系统基础系统库外不依赖任何外部运行时或动态库
 - 基本编译选项：优化级别、模块搜索路径、feature 开关（`--feature`）、`-D` 编译开关、`-o` 输出路径、`--emit-llvm`
 - `xmcpp run <file.xmcpp>` 直接运行（内部可生成临时独立可执行文件或使用 JIT，执行后清理）；`xmcpp repl` 交互模式（详见 §22）
 - 诊断信息包含文件、行号、列号与错误/警告级别；`--warnings-as-errors` 可将警告升级为错误
@@ -957,9 +971,9 @@ xmcpp build src/client.xmcpp src/server.xmcpp
 - 无指针运算（仅 Go 风格指针）
 - 泛型能力弱于 C++ 模板（无 SFINAE/模板元编程）
 - 无传统头文件兼容模式（可作为未来选项）
-- 并发原语目前以 `Promise`/`async`/`await` 为主；无 channel、无内置锁原语、无取消/超时
+- 并发模型对齐 Go goroutine / `chan` / `select`，调度与初始线程也按 Go；`std.sync` 锁原语与取消/超时仍属后续扩展
 - 无抽象类/抽象方法（使用接口表达抽象契约）；无多重类继承
-- 默认参数、命名参数、泛型类型别名 v0.2 不支持
+- 命名参数、泛型类型别名 v0.2 不支持；默认参数已支持
 - 类型别名是 C++ 风格真别名，不是 Go 风格的新类型
 - 无包管理器（后续版本提供）
 
@@ -995,7 +1009,7 @@ auto {name, age} = user;              // 按字段名（对象解构）
 
 ```xmcpp
 [i32, error] divide(i32 a, i32 b) {
-    if (b == 0) return [0, Error("div by zero")];
+    if (b == 0) return [0, Error{"div by zero"}];
     return [a / b, nil];
 }
 
@@ -1327,4 +1341,5 @@ hi
 **审核说明**：  
 本版本在原有需求基础上补充了枚举、构造/析构、switch、标准库轮廓、模块查找、循环引用限制说明等，并统一了与 `language-spec.md` 一致的宏/指针/struct/class/接口/继承、并发、错误处理、反射、编译开关与语法糖口径，修正了章节编号与重复内容。  
 2027-01-01 语法补充：类型别名明确为 C++ 真别名；`struct` 增加全 public 成员方法/构造/模板且方法非虚、不支持派生；`class` 用 `impl:` 实现接口并保持单继承；接口用于编译器检查方法是否实现，接口声明本身不生成方法实现，并支持接口类型变量、参数、返回值和字段；`class`/`struct` 增加在构造函数之前执行的 `init` 块。审核修复：`error` 必须 `impl: error`；派生类继承基类接口；接口方法按完整签名匹配；声明构造函数后的 `struct` 不再使用聚合初始化。
-原有核心设计（无头文件、全堆、引用计数、纤程、Promise、反射、装饰器、tag 等）均保留。
+原有核心设计（无头文件、全堆、引用计数、goroutine、channel、反射、装饰器、tag 等）均保留。
+2027-01-01 并发调整：去掉 Node.js 风格的 `async` / `await` / `Promise`，并发关键字与 Go 一致，改为 `go` / `chan` / `select`。调度与初始线程也完全按 Go：G-M-P、`GOMAXPROCS`、启动时只有主线程、额外线程按需创建。

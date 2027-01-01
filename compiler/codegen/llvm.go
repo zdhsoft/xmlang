@@ -295,6 +295,8 @@ func (g *gen) emitRuntimeDecls() {
 		"declare i64 @xm_str_to_u64(ptr)",
 		"declare double @xm_str_to_f64(ptr)",
 		"declare ptr @xm_vec_new(i64, i64)",
+		"declare void @xm_vec_set_tid(ptr, i64)",
+		"declare void @xm_array_set_tid(ptr, i64)",
 		"declare void @xm_vec_push(ptr, ptr)",
 		"declare ptr @xm_vec_get(ptr, i64)",
 		"declare void @xm_vec_set(ptr, i64, ptr)",
@@ -428,7 +430,14 @@ func (g *gen) emitRuntimeDecls() {
 		"declare ptr @xm_promise_resolve(ptr)",
 		"declare ptr @xm_promise_reject(ptr)",
 		"declare ptr @xm_promise_await(ptr)",
+		"declare ptr @xm_promise_pending()",
+		"declare void @xm_promise_complete_from(ptr, ptr)",
+		"declare ptr @xm_promise_all(ptr)",
+		"declare i64 @xm_promise_state(ptr)",
+		"declare ptr @xm_promise_error_box(ptr)",
 		"declare void @xm_fiber_yield()",
+		"declare void @xm_fiber_spawn(ptr, ptr, ptr)",
+		"declare void @xm_sched_drain()",
 		"declare ptr @xm_reflect_type(i64, ptr)",
 		"declare ptr @xm_reflect_value(ptr, ptr)",
 		"declare ptr @xm_reflect_name(ptr)",
@@ -439,6 +448,9 @@ func (g *gen) emitRuntimeDecls() {
 		"declare i64 @xm_reflect_field_count(ptr)",
 		"declare ptr @xm_reflect_fields(ptr)",
 		"declare ptr @xm_reflect_field(ptr, ptr)",
+		"declare ptr @xm_reflect_method(ptr, ptr)",
+		"declare ptr @xm_reflect_create(ptr)",
+		"declare void @xm_reflect_register_layout(i64, ptr, i64)",
 		"declare ptr @xm_reflect_methods(ptr)",
 		"declare ptr @xm_reflect_members(ptr)",
 		"declare i64 @xm_reflect_has_decorator(ptr, ptr)",
@@ -459,6 +471,8 @@ func (g *gen) emitRuntimeDecls() {
 		"declare void @xm_reflect_register_member(i64, ptr, i64)",
 		"declare void @xm_vec_push_ref(ptr, ptr)",
 		"declare ptr @xm_vec_new(i64, i64)",
+		"declare void @xm_vec_set_tid(ptr, i64)",
+		"declare void @xm_array_set_tid(ptr, i64)",
 		"declare ptr @xm_stdin_read_line()",
 		"declare ptr @xm_stdin_read_line_opt()",
 		"declare void @xm_console_clear()",
@@ -466,6 +480,8 @@ func (g *gen) emitRuntimeDecls() {
 		"declare i64 @xm_str_byte_len_i64(ptr)",
 		"declare i64 @xm_str_char_at_i64(ptr, i64)",
 		"declare i64 @setjmp(ptr) returns_twice",
+		"declare ptr @malloc(i64)",
+		"declare void @free(ptr)",
 	}
 	seen := map[string]bool{}
 	var b strings.Builder
@@ -1027,10 +1043,12 @@ func (g *gen) emitMain() {
 		}
 		if rt == nil || rt.Kind == types.KindVoid {
 			c.emit(xm.StringCat("  call void @", name, "()"))
+			c.emit("  call void @xm_sched_drain()")
 			c.emit("  ret i32 0")
 		} else if rt.Kind == types.KindPromise {
 			c.emit(xm.StringCat("  %main_p = call ptr @", name, "()"))
 			c.emit("  %main_box = call ptr @xm_promise_await(ptr %main_p)")
+			c.emit("  call void @xm_sched_drain()")
 			if elem != nil && elem.Kind == types.KindInt && types.Equal(elem, types.I32) {
 				c.emit("  %main_i64 = call i64 @xm_box_get_i64(ptr %main_box, i64 5)")
 				c.emit("  %main_res = trunc i64 %main_i64 to i32")
@@ -1040,6 +1058,7 @@ func (g *gen) emitMain() {
 			}
 		} else {
 			c.emit(xm.StringCat("  %main_res = call ", g.llType(rt), " @", name, "()"))
+			c.emit("  call void @xm_sched_drain()")
 			if g.llType(rt) == "i32" {
 				c.emit("  ret i32 %main_res")
 			} else {
@@ -1497,6 +1516,16 @@ func runtimeTypeID(t *types.Type) int64 {
 			return td.TypeID
 		}
 		return 18
+	case types.KindVector:
+		return 19
+	case types.KindMap:
+		return 20
+	case types.KindSet:
+		return 21
+	case types.KindOptional:
+		return 22
+	case types.KindArray:
+		return 27
 	}
 	switch t.Kind {
 	case types.KindInt:

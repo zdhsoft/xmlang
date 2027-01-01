@@ -105,7 +105,7 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 		c.deferCount++
 	case *ast.YieldStmt:
 		if !c.asyncOK {
-			c.diagAt(s, "yield is only allowed in async functions")
+			c.diagAt(s, "yield is only allowed in async functions or main")
 		}
 	case *ast.ThrowStmt:
 		if s.X == nil {
@@ -856,7 +856,7 @@ func (c *Checker) checkFuncBodyInner(fn *FuncInfo) {
 			}
 		}
 	}
-	c.asyncOK = fn.IsAsync
+	c.asyncOK = fn.IsAsync || (fn.Receiver == nil && fn.Name == "main")
 	c.deferCount = 0
 	c.loop = 0
 	c.switchL = 0

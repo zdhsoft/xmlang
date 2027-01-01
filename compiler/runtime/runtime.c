@@ -6,6 +6,14 @@
  * retain/release pair manages strings, containers, boxes, closures and user
  * objects.
  */
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -17,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <pthread.h>
 
 /* ------------------------------------------------------------------ */
 /* Type info and reference counting                                    */
@@ -381,6 +390,7 @@ typedef struct XmVector {
     int64_t cap;
     int64_t elem_size;
     int64_t elem_ref;
+    int64_t elem_tid;
     char *data;
 } XmVector;
 
@@ -772,13 +782,18 @@ XmString *xm_dec_to_str(XmDecimal *d) {
 /* ------------------------------------------------------------------ */
 
 static XmTypeInfo xm_ti_vector = {"vector", 19, XM_KIND_BUILTIN, -1, NULL, 0, xm_vector_dtor, NULL, 0};
-static XmTypeInfo xm_ti_array;
+static XmTypeInfo xm_ti_array = {"array", 27, XM_KIND_BUILTIN, -1, NULL, 0, NULL, NULL, 0};
 
 XmVector *xm_vec_new(int64_t elem_size, int64_t elem_ref) {
     XmVector *v = (XmVector *)xm_alloc((int64_t)sizeof(XmVector), &xm_ti_vector);
     v->elem_size = elem_size > 0 ? elem_size : 8;
     v->elem_ref = elem_ref ? 1 : 0;
+    v->elem_tid = 0;
     return v;
+}
+
+void xm_vec_set_tid(XmVector *v, int64_t tid) {
+    if (v) v->elem_tid = tid;
 }
 
 static void xm_vector_dtor(void *p) {
@@ -885,6 +900,7 @@ void xm_vec_resize(XmVector *v, int64_t n) {
 XmVector *xm_vec_clone(XmVector *v) {
     if (!v) xm_fatal("nil vector");
     XmVector *c = xm_vec_new(v->elem_size, v->elem_ref);
+    c->elem_tid = v->elem_tid;
     vec_reserve(c, v->len);
     if (v->len > 0) {
         for (int64_t i = 0; i < v->len; i++) {
@@ -929,6 +945,7 @@ typedef struct XmArray {
     int64_t len;
     int64_t elem_size;
     int64_t elem_ref;
+    int64_t elem_tid;
     char *data;
 } XmArray;
 
@@ -948,9 +965,14 @@ XmArray *xm_array_new(int64_t len, int64_t elem_size, int64_t elem_ref) {
     a->len = len;
     a->elem_size = elem_size > 0 ? elem_size : 8;
     a->elem_ref = elem_ref ? 1 : 0;
+    a->elem_tid = 0;
     a->data = (char *)calloc((size_t)(len > 0 ? len : 1), (size_t)a->elem_size);
     if (!a->data) xm_fatal("out of memory");
     return a;
+}
+
+void xm_array_set_tid(XmArray *a, int64_t tid) {
+    if (a) a->elem_tid = tid;
 }
 
 void *xm_array_get(XmArray *a, int64_t idx) {
@@ -1808,7 +1830,17 @@ typedef struct XmPromise {
     int64_t state; /* 0 pending, 1 fulfilled, 2 rejected */
     XmBox *value;
     XmBox *error;
+    void *waiters;
 } XmPromise;
+
+void xm_sched_init(void);
+void xm_sched_drain(void);
+void xm_fiber_spawn(void *thunk, void *promise, void *pack);
+void xm_fiber_yield(void);
+void xm_promise_wait(void *p);
+void xm_promise_wake(void *p);
+void xm_sched_lock(void);
+void xm_sched_unlock(void);
 
 static XmTypeInfo xm_ti_promise = {"Promise", 25, XM_KIND_BUILTIN, -1, NULL, 0, NULL, NULL, 0};
 
@@ -1819,26 +1851,57 @@ static void xm_promise_dtor(void *p) {
     pr->value = pr->error = NULL;
 }
 
+void *xm_promise_pending(void) {
+    if (!xm_ti_promise.dtor) xm_ti_promise.dtor = xm_promise_dtor;
+    XmPromise *p = (XmPromise *)xm_alloc((int64_t)sizeof(XmPromise), &xm_ti_promise);
+    p->state = 0;
+    p->value = NULL;
+    p->error = NULL;
+    p->waiters = NULL;
+    return p;
+}
+
 void *xm_promise_resolve(void *box) {
     if (!xm_ti_promise.dtor) xm_ti_promise.dtor = xm_promise_dtor;
     XmPromise *p = (XmPromise *)xm_alloc((int64_t)sizeof(XmPromise), &xm_ti_promise);
     p->state = 1;
     p->value = (XmBox *)box;
+    p->error = NULL;
+    p->waiters = NULL;
     if (box) xm_retain(box);
     return p;
+}
+
+void xm_promise_complete_from(void *dst, void *src) {
+    if (!dst || !src) return;
+    XmPromise *d = (XmPromise *)dst;
+    XmPromise *s = (XmPromise *)src;
+    xm_sched_lock();
+    if (d->value) xm_release(d->value);
+    if (d->error) xm_release(d->error);
+    d->state = s->state;
+    d->value = s->value;
+    d->error = s->error;
+    if (d->value) xm_retain(d->value);
+    if (d->error) xm_retain(d->error);
+    xm_sched_unlock();
+    xm_promise_wake(dst);
 }
 
 void *xm_promise_reject(void *box) {
     if (!xm_ti_promise.dtor) xm_ti_promise.dtor = xm_promise_dtor;
     XmPromise *p = (XmPromise *)xm_alloc((int64_t)sizeof(XmPromise), &xm_ti_promise);
     p->state = 2;
+    p->value = NULL;
     p->error = (XmBox *)box;
+    p->waiters = NULL;
     if (box) xm_retain(box);
     return p;
 }
 
 void *xm_promise_await(void *promise) {
     if (!promise) xm_fatal("await nil promise");
+    xm_promise_wait(promise);
     XmPromise *p = (XmPromise *)promise;
     if (p->state == 2) {
         void *exc = NULL;
@@ -1866,6 +1929,32 @@ void *xm_promise_value_box(void *promise) {
 void *xm_promise_error_box(void *promise) {
     if (!promise) return NULL;
     return ((XmPromise *)promise)->error;
+}
+
+void *xm_promise_all(void *vec) {
+    if (!vec) return xm_promise_resolve(NULL);
+    XmVector *in = (XmVector *)vec;
+    int64_t n = xm_vec_size(in);
+    XmVector *out = xm_vec_new(8, 1);
+    out->elem_tid = 18;
+    for (int64_t i = 0; i < n; i++) {
+        void *slot = xm_vec_get(in, i);
+        void *p = slot ? *(void **)slot : NULL;
+        xm_promise_wait(p);
+        XmPromise *pr = (XmPromise *)p;
+        if (!pr || pr->state == 2) {
+            void *err = pr ? (void *)pr->error : NULL;
+            xm_release(out);
+            return xm_promise_reject(err);
+        }
+        void *box = pr->value;
+        xm_vec_push(out, &box);
+    }
+    void *boxed = xm_box_ref(19, out);
+    void *res = xm_promise_resolve(boxed);
+    xm_release(boxed);
+    xm_release(out);
+    return res;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1966,6 +2055,10 @@ int64_t runtime_write(int64_t fd, XmString *data, int64_t offset) {
     return total;
 }
 
+static _Thread_local int64_t xm_io_errno = 0;
+
+int64_t runtime_io_error(void) { return xm_io_errno; }
+
 XmString *runtime_read_text(int64_t fd, int64_t max_bytes) {
     if (max_bytes <= 0) return xm_str_new("", 0);
     char *buf = (char *)malloc((size_t)max_bytes);
@@ -1975,6 +2068,7 @@ XmString *runtime_read_text(int64_t fd, int64_t max_bytes) {
         n = read((int)fd, buf, (size_t)max_bytes);
         if (n >= 0) break;
         if (errno == EINTR) continue;
+        xm_io_errno = errno;
         free(buf);
         return xm_str_new("", 0);
     }
@@ -2016,7 +2110,11 @@ int64_t runtime_close(int64_t fd) {
 }
 
 XmString *runtime_read_all(int64_t fd) {
-    if (fd < 0) return xm_str_new("", 0);
+    xm_io_errno = 0;
+    if (fd < 0) {
+        xm_io_errno = 9;
+        return xm_str_new("", 0);
+    }
     size_t cap = 4096, len = 0;
     char *buf = (char *)malloc(cap);
     if (!buf) xm_fatal("out of memory");
@@ -2030,6 +2128,7 @@ XmString *runtime_read_all(int64_t fd) {
         ssize_t n = read((int)fd, buf + len, 1024);
         if (n < 0) {
             if (errno == EINTR) continue;
+            xm_io_errno = errno;
             free(buf);
             return xm_str_new("", 0);
         }
@@ -2156,6 +2255,7 @@ void xm_init_runtime_v2(int64_t argc, char **argv) {
     if (!inited) {
         inited = 1;
         xm_register_builtin_types();
+        xm_sched_init();
     }
 }
 
@@ -2504,4 +2604,195 @@ void *xm_box_obj_tid(void *o, int64_t tid) {
     return xm_box_ref(tid, o);
 }
 
+static void *xm_json_unbox_obj(void *box) {
+    if (!box) return NULL;
+    XmBox *b = (XmBox *)box;
+    if (b->is_ref) return b->obj;
+    return NULL;
+}
+
+static void *xm_json_box_slot(int64_t tid, int64_t elem_size, int64_t elem_ref, void *slot) {
+    if (elem_ref) {
+        void *obj = slot ? *(void **)slot : NULL;
+        if (!obj) return xm_box_ref(tid ? tid : 18, NULL);
+        XmTypeInfo *ti = xm_ti_of(obj);
+        int64_t use = tid;
+        if (ti && ti->type_id) use = ti->type_id;
+        if (use == 0) use = 18;
+        return xm_box_ref(use, obj);
+    }
+    if (!slot) return xm_box_i64(tid ? tid : 5, 0);
+    if (tid == 15 || (tid == 0 && elem_size == 8 && 0)) {
+        return xm_box_f64(15, *(double *)slot);
+    }
+    if (tid == 2 || tid == 13 || tid == 14 || (tid >= 3 && tid <= 12)) {
+        int64_t v = 0;
+        if (elem_size == 1) v = *(int8_t *)slot;
+        else if (elem_size == 2) v = *(int16_t *)slot;
+        else if (elem_size == 4) v = *(int32_t *)slot;
+        else v = *(int64_t *)slot;
+        if (tid == 0) tid = elem_size == 4 ? 5 : 6;
+        return xm_box_i64(tid, v);
+    }
+    if (tid == 15) return xm_box_f64(15, *(double *)slot);
+    if (elem_size == 1) return xm_box_i64(tid ? tid : 2, *(int8_t *)slot);
+    if (elem_size == 4) return xm_box_i64(tid ? tid : 5, *(int32_t *)slot);
+    if (elem_size == 8) {
+        if (tid == 15) return xm_box_f64(15, *(double *)slot);
+        return xm_box_i64(tid ? tid : 6, *(int64_t *)slot);
+    }
+    return xm_box_i64(5, 0);
+}
+
+static int64_t xm_json_seq_kind(void *obj, int64_t *len, int64_t *elem_size, int64_t *elem_ref, int64_t *elem_tid, char **data) {
+    XmTypeInfo *ti = xm_ti_of(obj);
+    if (!ti) return 0;
+    if (ti->type_id == 19) {
+        XmVector *v = (XmVector *)obj;
+        *len = v->len;
+        *elem_size = v->elem_size;
+        *elem_ref = v->elem_ref;
+        *elem_tid = v->elem_tid;
+        *data = v->data;
+        return 19;
+    }
+    if (ti->type_id == 27) {
+        XmArray *a = (XmArray *)obj;
+        *len = a->len;
+        *elem_size = a->elem_size;
+        *elem_ref = a->elem_ref;
+        *elem_tid = a->elem_tid;
+        *data = a->data;
+        return 27;
+    }
+    return 0;
+}
+
+int64_t runtime_json_is_seq(void *box) {
+    void *obj = xm_json_unbox_obj(box);
+    int64_t len = 0, es = 0, er = 0, et = 0;
+    char *data = NULL;
+    return xm_json_seq_kind(obj, &len, &es, &er, &et, &data) ? 1 : 0;
+}
+
+int64_t runtime_json_seq_len(void *box) {
+    void *obj = xm_json_unbox_obj(box);
+    int64_t len = 0, es = 0, er = 0, et = 0;
+    char *data = NULL;
+    if (!xm_json_seq_kind(obj, &len, &es, &er, &et, &data)) return 0;
+    return len;
+}
+
+void *runtime_json_seq_get(void *box, int64_t idx) {
+    void *obj = xm_json_unbox_obj(box);
+    int64_t len = 0, es = 0, er = 0, et = 0;
+    char *data = NULL;
+    if (!xm_json_seq_kind(obj, &len, &es, &er, &et, &data)) return xm_box_ref(18, NULL);
+    if (idx < 0 || idx >= len || !data) return xm_box_ref(18, NULL);
+    return xm_json_box_slot(et, es, er, data + idx * es);
+}
+
+static const char *xm_json_skip_ws(const char *s) {
+    while (s && (*s == ' ' || *s == '\n' || *s == '\t' || *s == '\r')) s++;
+    return s;
+}
+
+static const char *xm_json_parse_value_end(const char *s) {
+    s = xm_json_skip_ws(s);
+    if (!s || !*s) return s;
+    if (*s == '"') {
+        s++;
+        while (*s) {
+            if (*s == '"' && *(s - 1) != '\\') return s + 1;
+            s++;
+        }
+        return s;
+    }
+    if (*s == '{' || *s == '[') {
+        char open = *s, close = *s == '{' ? '}' : ']';
+        int depth = 0;
+        int in_str = 0;
+        while (*s) {
+            if (*s == '"' && (s == NULL || *(s - 1) != '\\')) in_str = !in_str;
+            if (!in_str) {
+                if (*s == open) depth++;
+                else if (*s == close) {
+                    depth--;
+                    if (depth == 0) return s + 1;
+                }
+            }
+            s++;
+        }
+        return s;
+    }
+    while (*s && *s != ',' && *s != ']' && *s != '}' && *s != ' ') s++;
+    return s;
+}
+
+static void xm_json_store_parsed(int64_t tid, int64_t elem_size, int64_t elem_ref, void *slot, const char *raw, int64_t n) {
+    char buf[256];
+    if (n < 0) n = 0;
+    if (n > 255) n = 255;
+    memcpy(buf, raw, (size_t)n);
+    buf[n] = 0;
+    const char *s = xm_json_skip_ws(buf);
+    if (elem_ref) {
+        void *obj = NULL;
+        if (tid == 16 || (s[0] == '"')) {
+            const char *a = s;
+            if (*a == '"') a++;
+            int64_t L = (int64_t)strlen(a);
+            if (L > 0 && a[L - 1] == '"') L--;
+            obj = xm_str_new(a, L);
+        }
+        *(void **)slot = obj;
+        return;
+    }
+    if (tid == 15) {
+        *(double *)slot = strtod(s, NULL);
+        return;
+    }
+    if (tid == 2) {
+        *(int8_t *)slot = (strncmp(s, "true", 4) == 0) ? 1 : 0;
+        return;
+    }
+    int64_t v = strtoll(s, NULL, 10);
+    if (elem_size == 1) *(int8_t *)slot = (int8_t)v;
+    else if (elem_size == 2) *(int16_t *)slot = (int16_t)v;
+    else if (elem_size == 4) *(int32_t *)slot = (int32_t)v;
+    else *(int64_t *)slot = v;
+}
+
+void runtime_json_fill_seq(XmString *text, void *box) {
+    void *obj = xm_json_unbox_obj(box);
+    if (!obj || !text || !text->data) return;
+    XmTypeInfo *ti = xm_ti_of(obj);
+    if (!ti || ti->type_id != 19) return;
+    XmVector *v = (XmVector *)obj;
+    const char *s = xm_json_skip_ws(text->data);
+    if (*s != '[') return;
+    s++;
+    while (1) {
+        s = xm_json_skip_ws(s);
+        if (*s == ']' || *s == 0) break;
+        const char *start = s;
+        const char *end = xm_json_parse_value_end(s);
+        char tmp[8];
+        memset(tmp, 0, sizeof(tmp));
+        void *slot = v->elem_size <= 8 ? (void *)tmp : malloc((size_t)v->elem_size);
+        if (!slot) xm_fatal("out of memory");
+        memset(slot, 0, (size_t)v->elem_size);
+        xm_json_store_parsed(v->elem_tid, v->elem_size, v->elem_ref, slot, start, (int64_t)(end - start));
+        xm_vec_push(v, slot);
+        if (v->elem_ref) {
+            void *p = *(void **)slot;
+            if (p) xm_release(p);
+        }
+        if (slot != tmp) free(slot);
+        s = xm_json_skip_ws(end);
+        if (*s == ',') s++;
+    }
+}
+
+#include "fiber.c"
 #include "reflect.c"

@@ -55,9 +55,8 @@ const KEYWORDS = [
   { label: 'operator', detail: '运算符重载', documentation: '定义运算符重载方法，例如 `Vec2 operator+(Vec2 other) { ... }`。' },
   { label: 'where', detail: '泛型约束子句', documentation: '例如 `T max<T>(T a, T b) where T: Comparable { ... }`。' },
   { label: 'extern', detail: '外部声明', documentation: '声明由外部提供的函数或符号。' },
-  { label: 'async', detail: '异步函数 / lambda', documentation: 'async 函数返回 `Promise<T>`；`async void` 返回 `Promise<void>`。' },
-  { label: 'await', detail: '等待 Promise', documentation: '`await p` 挂起当前纤程直到 Promise 完成，只能在 async 函数、async lambda 或 main 中使用。' },
-  { label: 'yield', detail: '让出纤程', documentation: '`yield;` 显式让出当前纤程，让其他就绪纤程运行。' },
+  { label: 'go', detail: '启动 goroutine', documentation: '`go f(...)` 启动新的 goroutine。任意普通函数、方法和立即调用的 lambda 都可以这样启动。' },
+  { label: 'select', detail: '多路等待 channel', documentation: '`select { case ...: ...; default: ... }` 等待多个 channel 操作，规则与 Go 相同。' },
   { label: 'reflect', detail: '反射内建', documentation: '`reflect(type_or_value)` 返回 TypeInfo，可读取类型、字段、方法和元数据。' },
   { label: 'nameof', detail: '名称内建', documentation: '`nameof(identifier)` 在编译期返回标识符名称字符串。' },
   { label: 'this', detail: '当前对象指针', documentation: '成员函数中指向当前对象（`this->field`，函数内可省略 `this->`）。' },
@@ -109,7 +108,7 @@ const TYPE_ITEMS = [
   { label: 'set', detail: '哈希集合 set<T>', documentation: '`set<i32> s{1, 2, 3};`，支持 insert/contains/remove/size 等。', snippet: 'set<${1:i32}> ${2:s}{};' },
   { label: 'optional', detail: '可选值 optional<T>', documentation: '持有 T 或为空，支持 `has_value()`、`value()`、`value_or(default)`、`??`，条件中为真当且仅当有值。', snippet: 'optional<${1:i32}> ${2:opt} = nil;' },
   { label: 'unknown', detail: '动态类型', documentation: '可持有任意值，通过 `x.is<T>()` 和 `x.as<T>()` 安全使用。' },
-  { label: 'Promise', detail: '异步结果 Promise<T>', documentation: '异步函数返回 `Promise<T>`，支持 `await`、`.then()`、`.catch()` 和 `Promise<T>.resolve/reject`、`Promise.all()`。', snippet: 'Promise<${1:void}>' },
+  { label: 'chan', detail: '通道 chan<T>', documentation: 'Go 风格通道。`make(chan<T>)` 无缓冲，`make(chan<T>, n)` 有缓冲；`ch <- v` 发送，`<-ch` 接收，`close(ch)` 关闭。', snippet: 'chan<${1:i32}>' },
   { label: 'error', detail: '内建错误接口', documentation: '内建接口，要求 `impl: error` 并实现匹配的 `i32 code()` 与 `string message()`；`Error("message")` 是标准错误构造。' },
 ];
 
@@ -149,6 +148,16 @@ const BUILTIN_FUNCTIONS = [
     name: 'nameof', kind: K.FUNCTION, signature: 'string nameof(identifier)', detail: '编译期获取标识符名称', builtin: true,
     documentation: '在编译期返回常量、变量、函数、类型或字段的名称字符串，不计算参数值。',
     returnType: 'string', params: [{ name: 'identifier', type: 'unknown' }],
+  },
+  {
+    name: 'make', kind: K.FUNCTION, signature: 'chan<T> make(chan<T>) / chan<T> make(chan<T>, i32 n)', detail: '创建 channel', builtin: true,
+    documentation: '`make(chan<T>)` 创建无缓冲 channel；`make(chan<T>, n)` 创建容量为 n 的有缓冲 channel。',
+    returnType: 'chan<T>', params: [{ name: 'chantype', type: 'chan<T>' }, { name: 'n', type: 'i32' }],
+  },
+  {
+    name: 'close', kind: K.FUNCTION, signature: 'void close(chan<T> ch)', detail: '关闭 channel', builtin: true,
+    documentation: '关闭 channel。关闭后仍可接收剩余值；再发送是运行时错误。',
+    returnType: 'void', params: [{ name: 'ch', type: 'chan<T>' }],
   },
   {
     name: 'feature', kind: K.FUNCTION, signature: 'bool feature(string name)', detail: '检查编译特性开关', builtin: true,
@@ -257,9 +266,9 @@ const BUILTIN_METHODS = {
     m('code', 'i32 code()', 'i32', '返回错误码。'),
     m('message', 'string message()', 'string', '返回错误消息。'),
   ],
-  Promise: [
-    m('then', 'Promise<U> then(Promise<U> fn(T))', 'Promise<U>', '注册完成回调，返回新的 Promise。', [{ name: 'onFulfilled', type: '(T) -> U' }]),
-    m('catch', 'Promise<T> catch(Promise<T> fn(error))', 'Promise<T>', '注册拒绝回调并恢复。', [{ name: 'onRejected', type: '(error) -> T' }]),
+  chan: [
+    m('size', 'i32 size()', 'i32', '当前缓冲中的元素个数，对应 Go 的 `len(ch)`。'),
+    m('cap', 'i32 cap()', 'i32', '缓冲容量，对应 Go 的 `cap(ch)`。'),
   ],
   // 反射类型
   TypeInfo: [
@@ -307,25 +316,7 @@ const ENUM_METHODS = [
 ];
 
 // 类型上的静态方法（类型名后点号访问）
-const STATIC_METHODS = {
-  Promise: [
-    {
-      name: 'resolve', kind: K.METHOD, signature: 'static Promise<T> resolve(T value)', returnType: 'Promise<T>',
-      documentation: '创建一个已完成的 Promise。例如 `Promise<i32>.resolve(42)`。',
-      params: [{ name: 'value', type: 'T' }], isStatic: true,
-    },
-    {
-      name: 'reject', kind: K.METHOD, signature: 'static Promise<T> reject(error err)', returnType: 'Promise<T>',
-      documentation: '创建一个已拒绝的 Promise。例如 `Promise<i32>.reject(Error("failed"))`。',
-      params: [{ name: 'err', type: 'error' }], isStatic: true,
-    },
-    {
-      name: 'all', kind: K.METHOD, signature: 'static Promise<vector<T>> all(vector<Promise<T>> promises)', returnType: 'Promise<vector<T>>',
-      documentation: '等待所有 Promise 完成，返回结果组成的 Promise；任一失败则整体失败。',
-      params: [{ name: 'promises', type: 'vector<Promise<T>>' }], isStatic: true,
-    },
-  ],
-};
+const STATIC_METHODS = {};
 
 // ---------------------------------------------------------------------------
 // 标准库（当前 langlib 已实现的模块）

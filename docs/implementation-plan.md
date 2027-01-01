@@ -4,9 +4,11 @@
 
 第一版用 **Go** 实现一个最小可用编译器，能编译并运行简单程序。后续逐步完善，最终用 xmcpp 自举。语言规范见 `language-spec.md`，需求见 `requirements.md`，架构见 `architecture.md`，语法糖脱糖规则见 `syntactic-sugar.md`。
 
-> 当前状态（2027-01-01）：Phase 0-5 已完成；Phase 6 的语言面、标准库、REPL 与工具链已落地，`go test ./compiler/...` 通过，`examples/` 下示例可编译运行。已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口、`init`、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链、async/`Promise` 语法与同步 Promise 模型、反射与字段 tag、`std.fs`/`std.math`/`std.string`/`std.collections`/`std.json`、`FileError`、`xmcpp.toml`。
+> 当前状态（2027-01-01）：Phase 0-5 已完成；Phase 6 的语言面、标准库、REPL、工具链已落地。并发模型已改为完全对齐 Go 的 goroutine：文档与语法糖使用 `go` / `chan` / `select`，调度与初始线程也按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程）。编译器与运行时仍保留旧的 async/Promise 实现，尚未改到新模型。
 >
-> 尚未完成、不计入 Phase 6 收口：真正的纤程调度与线程池、`std.http`（v0.2 可选）、`std.json` 的 `omitempty`（运行时 `FieldInfo.tag()` 目前只返回逗号前的第一段）、Phase 7 自举。
+> 已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口、`init`、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链、反射与字段 tag、`std.fs`/`std.math`/`std.string`/`std.collections`/`std.json`（含 `omitempty`）、`FileError`、`xmcpp.toml`。
+>
+> 尚未完成、不计入 Phase 6 收口：goroutine / `chan` / `select` 的编译器与运行时、`std.http`（v0.2 可选）、`std.sync`、Phase 7 自举。
 
 ---
 
@@ -48,7 +50,7 @@
 - [x] 声明：`struct`、`class`（构造/析构/访问控制/单继承/`impl:` 接口）、`interface`、`enum`、类型别名、`init` 块、`struct` 方法与构造
 - [x] 类外成员定义：`ReturnType Class::method(...)`、`Class::Class(...)`、`Class::~Class()`、`ReturnType Class::operator+(...)`
 - [x] 泛型语法与 `where` 约束
-- [x] `async`/`await`/`yield`、`Promise`
+- [ ] `go`/`chan`/`select`、`make`/`close`（文档已对齐；编译器尚未改）
 - [x] 字段 tag 与装饰器
 - [x] 生成 AST
 - [x] 单元测试（`compiler/parser/parser_test.go`）
@@ -73,12 +75,12 @@
 - [x] 泛型实例化收集与约束检查（`Equatable`/`Comparable`/`Hashable`/`Numeric`）
   - 泛型函数/类按调用点单态化；`Box<i32>(7)` / `Box<i32>{7}` 可构造
   - `Comparable` 不含 `bool`（`bool` 仅满足 `Equatable`/`Hashable`）
-- [x] 异步上下文检查（`await` 位置）
+- [ ] 并发检查（`go` 调用、channel 收发、`select` case）
 - [x] 语法糖脱糖（或与 Parser 协作完成 AST Lowering）
 - [x] 类外成员实现检查（须与类声明同文件、匹配类内声明签名与 `const`、禁止重复定义；`compiler/checker/checker_test.go`）
 - [x] 审核修复：显式 `unknown` 保持声明类型；`as` 可作成员方法名；`break label;` 按规范报错并提示使用 `out label;`；移除规范未定义的泛型 `int`/`uint` 并给出固定宽度类型提示
 
-**验收**：类型错误、访问控制错误、约束不满足、非法 `await` 能报出
+**验收**：类型错误、访问控制错误、约束不满足、非法 channel/`select` 用法能报出
 
 ---
 
@@ -130,10 +132,9 @@ void main() {
 - [x] 6. 错误处理完善（标准 `Error`、`IoError`、`FileError`；`[T, error]`；异常路径执行 `defer`）
 - [x] 7. 泛型约束与单态化（跨模块实例化、`__FUNC__`/`__CLASS__` 含具体类型实参）
 - [x] 8. 反射、装饰器、字段 tag 与 `std.json`：运行时 TypeInfo/FieldInfo/MethodInfo，`to_json`/`from_json<T>` 按 `json` tag 工作
-- [x] 9. `async` / `await` / `Promise` / `yield` 语法与同步 Promise 模型：`async` 函数返回 `Promise<T>`，`await` 取回结果，`Promise.resolve/reject` 可用，示例 `5_7_async` 可运行
-  - 待补：按 CPU 核心数创建工作线程的线程池、协作式纤程调度；当前 `await` 不挂起纤程，`yield` 为空操作
+- [ ] 9. `go` / `chan` / `select`：调度与初始线程完全按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程、按需建线程、`sysmon`、netpoller、2 KiB 可增长栈、约 10 ms 抢占），并实现 channel 与 `select`；去掉 `async` / `await` / `Promise` / `yield`。文档与示例 `5_7_goroutine` 已对齐，编译器与运行时尚未改
 - [x] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：`std.io`、`std.console`、`std.env`、`std.error`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 及 `langlib/internal/*`
-  - `std.json` 已支持 `to_json` / `from_json<T>`、`json:"-"`；`omitempty` 仍待 `FieldInfo.tag()` 返回完整 tag 值
+  - `std.json` 已支持 `to_json` / `from_json<T>`、`json:"-"`、`omitempty`、`vector`/`array` 以及 class 反序列化
   - `std.http` 为 v0.2 可选规划，尚未实现
 - [x] 11. REPL（`xmcpp repl` 或 TTY 下直接运行 `xmcpp`）：交互式读取-求值-打印、表达式自动打印（字符串带引号转义、枚举按成员名）、多行续行 `NeedsMore`、状态持久化与静音重放、声明/函数/类外成员/运算符重载重定义、单行多声明拆分、容器与解构状态保持、`unknown` 动态检查、`lambda` 闭包、模块导入去重、错误恢复与 `.help`/`.exit`/`.quit`/`.clear`/`.vars`/`.funcs`/`.src` 元命令；测试见 `compiler/repl/repl_test.go`
 - [x] 12. 工具链完善：`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`run`/`build`/`check`、`xmcpp.toml`（`[project].entry` 与 `[[targets]]`；命令行入口覆盖配置；无参数时若存在配置则按配置运行，否则在 TTY 下进入 REPL）
@@ -159,7 +160,9 @@ void main() {
 - **语义/类型**：修复默认构造的 `vector`/`map`/`set` 被设为 null、显式 `unknown` 被初始值类型覆盖、`if (auto x = opt)` 条件变量槽类型错误、缺失 `xm_box_as_*` 声明、`as` 不能作为成员方法名。
 - **类外成员实现**：解析与检查支持 `Class::member` 形式（含构造/析构/运算符重载），统一绑定到类内声明参与方法检查与代码生成；修复析构函数类型描述符符号缺少 `@` 的问题。
 - **Phase 0-6 审核**：标准库、反射 JSON、泛型嵌套实例化、结构体默认初始化、`unknown` 装箱与 `to_string`、LLVM 类型名按 TypeID 去重、`xmcpp.toml` 入口解析已落地；示例与 `compiler/driver` 端到端测试覆盖上述路径。
-- **仍开放**：同步 Promise 尚未换成线程池 + 纤程调度；`FieldInfo.tag("json")` 截断 `,omitempty`，导致 `std.json` 无法按完整 tag 识别空值省略。
+- **审核修复（2027-01-01）**：async `throw` 转为 rejected Promise；`Promise.reject` 装箱；补齐 `then`/`catch`/`all`；`void main()` 允许 `await`/`yield`；`FieldInfo.tag()` 返回完整 tag，`omitempty` 生效；`info.method()` 可查找；`from_json<class>` 通过 `TypeInfo.create()` 构造对象；JSON 数组可编解码；Comparable 按 `<`/`>` 检查并在实例化后复查泛型体；`File` 析构关闭与读错误上报。
+- **并发改版（2027-01-01）**：语言设计改为完全对齐 Go goroutine。文档、语法糖与示例已去掉 `async`/`await`/`Promise`，改为 `go`/`chan`/`select`。调度与初始线程按 Go：G-M-P、`GOMAXPROCS`、启动时只有主线程、额外线程按需创建。旧实现（async 包装、Promise、按槽位限制的 OS 线程）不再作为目标模型。
+- **仍开放**：goroutine 编译器与运行时、`std.http`（v0.2 可选）、`std.sync`、Phase 7 自举。
 
 ---
 
@@ -204,10 +207,9 @@ void main() {
 
 按优先级：
 
-1. 纤程调度与线程池：`await` 挂起当前纤程，工作线程数等于 CPU 逻辑核心数
-2. `FieldInfo.tag()` 返回完整 tag 值，`std.json` 落实 `omitempty`
-3. `std.http`（v0.2 可选）
-4. Phase 7 自举
+1. 按 Go 实现 goroutine 调度与初始线程，以及 `chan` / `select`，并移除旧 async/Promise
+2. `std.http`（v0.2 可选）、`std.sync`
+3. Phase 7 自举
 
 ---
 
@@ -219,8 +221,8 @@ void main() {
 | M2 | 支持函数、变量、基本控制流、枚举/switch、语法糖 | 已完成 |
 | M3 | 支持 import、多文件与多入口构建 | 已完成 |
 | M4 | 支持类、结构体、接口、泛型基础；含真别名、`impl:`、`struct` 方法与 `init` | 已完成 |
-| M5 | 标准库、反射/装饰器/tag、编译开关完整支持 | 已完成（`std.http` 除外；`omitempty` 待补） |
-| M6 | 并发运行时与 Promise | 部分完成：语法与同步 Promise 可用，线程池/纤程调度未实现 |
+| M5 | 标准库、反射/装饰器/tag、编译开关完整支持 | 已完成（`std.http` 除外） |
+| M6 | goroutine 并发运行时 | 文档已对齐 Go 的调度与初始线程；编译器与运行时待实现 |
 | M7 | 可用的 REPL 与工具链 | 已完成 |
 
 ---

@@ -1,0 +1,41 @@
+// 5.7 go / chan / select
+string fetch_user(i32 id) {
+    return `user-${id}`;
+}
+
+vector<string> load_all() {
+    auto ch1 = make(chan<string>);
+    auto ch2 = make(chan<string>);
+    go [&]() { ch1 <- fetch_user(1); }();
+    go [&]() { ch2 <- fetch_user(2); }();
+    return { <-ch1, <-ch2 };
+}
+
+void main() {
+    auto done = make(chan<string>);
+    go [&]() {
+        done <- fetch_user(1);
+    }();
+    auto user = <-done;
+    println(user);
+
+    auto names = load_all();
+    println(names.size());
+
+    auto jobs = make(chan<i32>, 2);
+    jobs <- 1;
+    jobs <- 2;
+    close(jobs);
+    for (auto n : jobs) {
+        println(n);
+    }
+
+    auto idle = make(chan<i32>);
+    i32 v = 0;
+    select {
+    case v = <-idle:
+        println(v);
+    default:
+        println("no value");
+    }
+}

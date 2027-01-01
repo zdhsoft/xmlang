@@ -1557,6 +1557,43 @@ func (c *Checker) checkBracedCall(e *ast.CallExpr) *types.Type {
 	return target
 }
 
+func (c *Checker) checkPromiseAll(e *ast.CallExpr) *types.Type {
+	if len(e.Args) != 1 {
+		c.diagAt(e, "Promise.all expects 1 argument, got %d", len(e.Args))
+		for _, a := range e.Args {
+			c.checkExpr(a.Value, false)
+		}
+		t := types.Promise(types.Vector(types.Unknown))
+		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "promise.all", Type: t}
+		c.Info.Types[e] = t
+		return t
+	}
+	at := c.checkExpr(e.Args[0].Value, false)
+	elem := types.Unknown
+	if at != nil && (at.Kind == types.KindVector || at.Kind == types.KindArray) && at.Elem != nil {
+		if at.Elem.Kind == types.KindPromise && at.Elem.Elem != nil {
+			elem = at.Elem.Elem
+		} else {
+			c.diagAt(e.Args[0].Value, "Promise.all expects vector<Promise<T>>, got %s", at.String())
+		}
+	} else if at != nil && at.Kind != types.KindUnknown {
+		c.diagAt(e.Args[0].Value, "Promise.all expects vector<Promise<T>>, got %s", at.String())
+	}
+	t := types.Promise(types.Vector(elem))
+	c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "promise.all", Args: []*types.Type{at}, Type: t}
+	c.Info.Types[e] = t
+	return t
+}
+
+func (c *Checker) hasRelationalOps(t *types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, lt := c.operatorMethod(t, "<", t)
+	_, gt := c.operatorMethod(t, ">", t)
+	return lt && gt
+}
+
 func (c *Checker) promiseTypeOf(fun ast.Expr) *types.Type {
 	switch f := fun.(type) {
 	case *ast.TypeExprNode:
@@ -1957,11 +1994,11 @@ func (c *Checker) satisfiesConstraint(t *types.Type, con string) bool {
 			types.KindChar, types.KindString, types.KindDecimal, types.KindEnum:
 			return true
 		}
+		if c.hasRelationalOps(t) {
+			return true
+		}
 		td := c.typeDefOf(t)
 		if td != nil {
-			if t.Kind == types.KindStruct || t.Kind == types.KindClass {
-				return true
-			}
 			for _, it := range td.Interfaces {
 				if it.Name == con {
 					return true
@@ -1975,11 +2012,12 @@ func (c *Checker) satisfiesConstraint(t *types.Type, con string) bool {
 			types.KindChar, types.KindString, types.KindDecimal, types.KindEnum:
 			return true
 		}
+		// Same-type == is defined for structs/classes (reference identity / field identity).
+		if t.Kind == types.KindStruct || t.Kind == types.KindClass {
+			return true
+		}
 		td := c.typeDefOf(t)
 		if td != nil {
-			if t.Kind == types.KindStruct || t.Kind == types.KindClass {
-				return true
-			}
 			for _, it := range td.Interfaces {
 				if it.Name == con {
 					return true
@@ -2392,6 +2430,15 @@ func (c *Checker) checkMemberCallRaw(e *ast.CallExpr, me *ast.MemberExpr) *types
 	if id, ok := me.X.(*ast.Ident); ok && c.mod != nil {
 		if md, ok := c.mod.Aliases[id.Name]; ok {
 			return c.checkModuleCall(e, me, md)
+		}
+	}
+	// Promise.all(vector<Promise<T>>) -> Promise<vector<T>>
+	if me.Name == "all" {
+		if id, ok := me.X.(*ast.Ident); ok && id.Name == "Promise" {
+			return c.checkPromiseAll(e)
+		}
+		if te, ok := me.X.(*ast.TypeExprNode); ok && te.Type != nil && te.Type.Name == "Promise" && len(te.Type.Args) == 0 {
+			return c.checkPromiseAll(e)
 		}
 	}
 	// Promise<T>.resolve / Promise<T>.reject as static factories.
@@ -3327,6 +3374,8 @@ func (c *Checker) builtinMethod(recvT *types.Type, name string, typeArgs []*ast.
 			return mk(types.Vector(types.Unknown))
 		case "field", "method":
 			return mk(types.Unknown, ParamInfo{Name: "name", Type: types.String})
+		case "create":
+			return mk(types.Unknown)
 		case "type":
 			return mk(types.Unknown)
 		case "get", "value":

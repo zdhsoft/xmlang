@@ -8,14 +8,24 @@ export string runtime_read_all(i32 fd);
 export i32 runtime_write_all(i32 fd, string data);
 export string runtime_read_text(i32 fd, i32 max_bytes);
 export bool runtime_exists(string path);
+export i32 runtime_io_error();
 
 export class File {
 public:
     File(i32 fd, string path, string mode) : fd(fd), path(path), mode(mode), closed(false) {}
 
+    ~File() {
+        close();
+    }
+
     string read_all() {
         ensure_open();
-        return runtime_read_all(fd);
+        string data = runtime_read_all(fd);
+        i32 err = runtime_io_error();
+        if (err != 0) {
+            throw FileError(err, path, "read failed");
+        }
+        return data;
     }
 
     string read_line() {
@@ -23,6 +33,10 @@ public:
         string line = "";
         while (true) {
             string chunk = runtime_read_text(fd, 1);
+            i32 err = runtime_io_error();
+            if (err != 0) {
+                throw FileError(err, path, "read failed");
+            }
             if (chunk.length() == 0) { break; }
             if (chunk == "\n") { break; }
             if (chunk != "\r") { line = line + chunk; }

@@ -15,12 +15,12 @@ public:
 };
 
 void risky() {
-    throw MyError("something went wrong");
+    throw MyError{"something went wrong"};
 }
 
 void open_file(string path) {
     if (path == "") {
-        throw FileError(404, "path is empty");
+        throw FileError{404, "path is empty"};
     }
 }
 

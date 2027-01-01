@@ -372,6 +372,34 @@ void main() {
 	}
 }
 
+func TestComparableRejectsStructWithoutOps(t *testing.T) {
+	src := `import std.collections;
+struct Point { i32 x; i32 y; }
+void main() {
+    auto v = vector<Point>{};
+    sort(v);
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if !list.HasErrors() {
+		t.Fatalf("expected Comparable diagnostic for Point, got:\n%s", list.String())
+	}
+}
+
+func TestMainAllowsAwait(t *testing.T) {
+	src := `void main() {
+    auto p = Promise<i32>.resolve(1);
+    auto v = await p;
+    yield;
+    println(v);
+}
+`
+	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
+	if list.HasErrors() {
+		t.Fatalf("main should allow await/yield, got:\n%s", list.String())
+	}
+}
+
 func TestStdlibImportsCheck(t *testing.T) {
 	src := `import std.math;
 import std.string;

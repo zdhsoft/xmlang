@@ -7,11 +7,11 @@ public:
     Vec2(f64 a, f64 b) : x(a), y(b) {}
 
     Vec2 operator+(Vec2 other) {
-        return Vec2(x + other.x, y + other.y);
+        return Vec2{x + other.x, y + other.y};
     }
 
     Vec2 operator*(f64 s) {
-        return Vec2(x * s, y * s);
+        return Vec2{x * s, y * s};
     }
 };
 
@@ -20,8 +20,8 @@ Vec2 operator*(f64 s, Vec2 v) {
 }
 
 void main() {
-    auto a = Vec2(1.0, 2.0);
-    auto b = Vec2(3.0, 4.0);
+    auto a = Vec2{1.0, 2.0};
+    auto b = Vec2{3.0, 4.0};
 
     auto c = a + b;                       // 调用 a.operator+(b)
     auto d = c * 2.0;

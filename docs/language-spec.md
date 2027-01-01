@@ -12,7 +12,7 @@
 - Direct LLVM IR generation.
 - Build output is a single standalone executable (like Go's `go build`), with the xmcpp runtime and used standard library statically linked in; no separate runtime or dynamic library is required apart from basic OS system libraries.
 - All user-visible data is heap-allocated and reference-counted; Go-style explicit pointers are supported without pointer arithmetic.
-- Fibers + `Promise` / `async` / `await` concurrency.
+- Go-style goroutine concurrency: keywords `go`, `chan`, and `select`; scheduler, `GOMAXPROCS`, and initial threads follow Go; blocking I/O uses ordinary synchronous calls.
 - Source extension: `.xmcpp`. Each source file is a module.
 
 ## 2. Lexical Structure
@@ -44,7 +44,7 @@ if else while do for switch case default break continue out return
 defer try catch finally throw
 this super static public protected private override virtual final
 impl init
-operator where async await Promise yield
+operator where go chan select
 reflect nameof
 ```
 
@@ -91,7 +91,7 @@ From highest to lowest precedence:
 | Level | Operators | Associativity |
 |-------|-----------|---------------|
 | 1 | call `()`, index `[]`, member `.`, optional `?.`, member-ref `.*`, postfix `++` `--` | left |
-| 2 | unary `!` `-` `+` `*` `&`, prefix `++` `--` | right |
+| 2 | unary `!` `-` `+` `*` `&` `<-`, prefix `++` `--` | right |
 | 3 | `*` `/` `%` | left |
 | 4 | `+` `-` | left |
 | 5 | range `..` `..=` | left |
@@ -120,7 +120,7 @@ A type alias is a **true alias**, following C++ `using` / `typedef` semantics:
 - The alias and the underlying type are the **same type**. `UserId` and `i64` are interchangeable in declarations, assignments, overload resolution, conversions, and generic instantiation.
 - An alias does **not** create a new distinct type. This differs from Go, where `type UserId i64` is a new named type.
 - Aliases cannot add methods, constructors, or operators of their own; those belong to the underlying type.
-- Aliases may name builtin types, containers, `struct`, `class`, `interface`, `enum`, pointers, and other aliases.
+- Aliases may name builtin types, containers, `chan<T>`, `struct`, `class`, `interface`, `enum`, pointers, and other aliases.
 - Alias cycles (`type A = B; type B = A;`) are compile-time errors.
 - Generic aliases (`type Vec<T> = vector<T>`) are not supported in v0.2.
 
@@ -199,6 +199,7 @@ export { add, sub };
 | `vector<T>` | Dynamic array | `vector<i32>{1, 2, 3}` |
 | `map<K, V>` | Hash map | `map<string, i32>{}` |
 | `set<T>` | Hash set | `set<i32>{1, 2, 3}` |
+| `chan<T>` | Go-style channel | `make(chan<i32>)` |
 | `optional<T>` | Optional value (value or empty) | `optional<i32>{42}` |
 | `unknown` | Dynamic type holding any value | `unknown x = 42;` |
 | `error` | Built-in error interface | see §10 |
@@ -247,7 +248,7 @@ println(c == decimal("0.3"));       // true
 - `s.length()` returns the number of Unicode code points; `s.byte_length()` returns the UTF-8 byte length.
 - `+` and `+=` operate on `string` only; `string + string` produces a new string. Implicit conversion from numbers to string is not allowed; use template strings or `string(x)`.
 - Comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) compares UTF-8/code-point lexicographic order.
-- Strings are safe to share across fibers without locks.
+- Strings are safe to share across goroutines without locks.
 
 Built-in string methods (v0.2):
 
@@ -347,7 +348,7 @@ optional<i32> c{};                  // empty
 ### 4.8 nil
 
 - `nil` represents "no object".
-- Only reference types can be `nil`: `string`, `vector`, `map`, `set`, `array`, `optional<T>`, `class` objects, interfaces, function references, closures, `Promise`, pointers.
+- Only reference types can be `nil`: `string`, `vector`, `map`, `set`, `array`, `optional<T>`, `chan<T>`, `class` objects, interfaces, function references, closures, pointers.
 - Value types (`i32`, `f64`, `byte`, `char`, `bool` and other fixed-width integers) cannot be `nil`. `decimal` is a reference type and can be `nil`.
 - Comparing with `nil` checks whether the reference is empty.
 - Dereferencing or calling methods on `nil` is a runtime error.
@@ -420,6 +421,7 @@ Rules:
 ### 5.1 Arithmetic, Comparison, Logical, and Bitwise Operators
 
 - Arithmetic: `+ - * / %`, unary `+ -`, prefix/postfix `++ --`.
+- Channel receive: unary `<-ch` receives one value from channel `ch` (see §14). Channel send `ch <- v` is a statement, not an expression.
 - Comparison: `== != < <= > >=`; chained comparisons are not allowed (write `a < b && b < c`).
 - Logical: `!`, `&&`, `||` (short-circuit; operands must be `bool` or convertible to `bool` via the truthiness rules in §6.2).
 - Bitwise: `& | ^ ~ << >>` (integers only).
@@ -677,7 +679,7 @@ for (auto x : container) {
 }
 ```
 
-- Works with `array`, `vector`, `map` (entries with `.key`/`.value`), `set`, `string` (yields `char`), ranges (`a..b`, `a..=b`), and enums (declaration order).
+- Works with `array`, `vector`, `map` (entries with `.key`/`.value`), `set`, `string` (yields `char`), ranges (`a..b`, `a..=b`), enums (declaration order), and `chan<T>` (receives until the channel is closed and drained).
 - `auto` deduces the element type; explicit types are allowed.
 - Modifying the container's length while iterating is undefined behavior; avoid it.
 
@@ -734,7 +736,7 @@ void no_value() {
 }
 
 [i32, error] divide(i32 a, i32 b) {
-    if (b == 0) return [0, Error("div by zero")];
+    if (b == 0) return [0, Error{"div by zero"}];
     return [a / b, nil];
 }
 
@@ -796,7 +798,7 @@ Rules:
 ### 6.10 main Entry Point
 
 - Execution starts at `main` in the selected entry module.
-- Allowed signatures: `void main()`, `i32 main()`, and `async void main()` / `async i32 main()`. `main` may use `await` directly (it runs as a fiber entry).
+- Allowed signatures: `void main()` and `i32 main()`. `main` itself runs as a goroutine. When `main` returns, the process exits, even if other goroutines are still running.
 - `i32 main()` returns the process exit code (0 = success, non-zero = failure).
 - Command-line arguments are available via `std.env.args() -> vector<string>`.
 - Multiple files may define `main`, but the entry module must be selected explicitly when more than one exists (see requirements §16.3).
@@ -952,7 +954,7 @@ Counter::~Counter() {}
 i32 Counter::get() const { return value; }
 void Counter::add(i32 n) { value += n; }
 Counter Counter::operator+(Counter other) const {
-    return Counter(value + other.value);
+    return Counter{value + other.value};
 }
 ```
 
@@ -1215,7 +1217,7 @@ public:
 };
 
 void risky() {
-    throw MyError("something went wrong");
+    throw MyError{"something went wrong"};
 }
 
 void main() {
@@ -1245,9 +1247,8 @@ Rules:
 - `throw;` inside a `catch` block rethrows the current exception.
 - `finally` runs whether the `try` block completes normally, returns, or throws; it runs after any matching `catch` block and before control leaves the try statement.
 - Exceptions are reference-counted heap objects.
-- Uncaught exceptions terminate the current fiber (or the program if in `main`).
+- Uncaught exceptions terminate the current goroutine. If the uncaught exception is in `main`, the process terminates.
 - `defer` still runs when an exception is thrown.
-- When an `await`ed `Promise` rejects, the rejection is thrown at the `await` expression and can be caught with `try`/`catch`.
 - No stack-trace object is guaranteed in v0.2; implementations may provide diagnostics.
 
 ### 10.3 Error Handling Styles
@@ -1575,7 +1576,7 @@ Rules:
 ### 13.2 Value Types vs Reference Types
 
 - **Value types**: `bool`, fixed-width integers, `byte`, `char`, `f64`. Variables and parameters of value types have value semantics (assignment/call copies the value); the compiler may box them on the heap as an implementation detail.
-- **Reference types**: `string`, `decimal`, `array`, `vector`, `map`, `set`, `optional`, `unknown`, user `struct`/`class` objects, interfaces, function references, lambdas, `Promise`. Copying a reference increments the reference count; assignment copies the handle, so the object is shared.
+- **Reference types**: `string`, `decimal`, `array`, `vector`, `map`, `set`, `optional`, `unknown`, `chan<T>`, user `struct`/`class` objects, interfaces, function references, lambdas. Copying a reference increments the reference count; assignment copies the handle, so the object is shared.
 - `string` is immutable with copy-on-write; containers are mutable and shared by reference.
 
 ### 13.3 Arrays and Collections
@@ -1639,7 +1640,7 @@ void main() {
     string s = "hello";
     modify_string(s);           // s remains "hello"
 
-    auto c = Counter(0);
+    auto c = Counter{0};
     modify_object(c);           // c is modified (shared reference)
 
     modify_via_pointer(&a);     // a becomes 100
@@ -1648,114 +1649,236 @@ void main() {
 
 ## 14. Concurrency Model
 
-### 14.1 Fibers and Promise
+xmcpp copies Go's goroutine model. Concurrency keywords are the same as Go: `go`, `chan`, and `select`. The scheduler, `GOMAXPROCS`, and initial threads also follow Go. There is no `async`, `await`, `yield`, or `Promise`. Ordinary functions stay ordinary; I/O is written as blocking calls.
 
-xmcpp has no `spawn`; concurrency is expressed with `async`/`await` and `Promise`, Node.js style.
+### 14.1 Goroutines
+
+`go expr` starts a new goroutine. `expr` must be a function call, method call, or immediately invoked lambda.
 
 ```xmcpp
-async string fetch_user(i32 id) {
-    auto data = await http.get("/user/" + string(id));
+void hello(string name) {
+    println(`hello ${name}`);
+}
+
+void main() {
+    go hello("xmcpp");
+    go []() {
+        println("from lambda");
+    }();
+}
+```
+
+Rules:
+
+- `go f(...)` evaluates arguments in the current goroutine, then runs `f` concurrently.
+- Any function, method, or lambda can be started with `go`. No special return type is required.
+- The return value of a `go` call is discarded. Use a channel to send results back.
+- `main` is a goroutine. When `main` returns, the process exits and remaining goroutines are not waited for.
+
+```xmcpp
+string fetch_user(i32 id) {
+    auto data = http.get(`/user/${id}`);   // blocking call; parks this goroutine
     return data.body;
 }
 
-async vector<string> load_all() {
-    auto p1 = fetch_user(1);
-    auto p2 = fetch_user(2);
-    return { await p1, await p2 };
-}
-
-async void main() {
-    auto p1: Promise<string> = fetch_user(1);
-    auto p2: Promise<string> = fetch_user(2);
-    auto user1 = await p1;
-    auto user2 = await p2;
-    println(user1);
-    println(user2);
+void main() {
+    auto done = make(chan<string>);
+    go [&]() {
+        done <- fetch_user(1);
+    }();
+    auto user = <-done;
+    println(user);
 }
 ```
 
-### 14.2 async/await Rules
+### 14.2 Channels
 
-- An `async` function always returns a `Promise<T>`; `async void` returns `Promise<void>`.
-- `await expr` requires `expr` to be a `Promise<T>`; it suspends the current fiber until the Promise settles.
-- `await` is allowed inside `async` functions, `async` lambdas, and `main` (which runs as a fiber entry). It is not allowed in ordinary synchronous functions.
-- `await` only suspends the current fiber, not the worker thread.
-- If the awaited Promise rejects, the rejection is thrown as an exception at the `await` expression; use `try`/`catch` around it.
-- `Promise<T>` is a built-in, reference-counted heap type.
+`chan<T>` is a built-in, reference-counted channel of values of type `T`. Channel types follow xmcpp generic syntax:
 
-### 14.3 Promise API
+| xmcpp | Go | Meaning |
+|-------|----|---------|
+| `chan<T>` | `chan T` | bidirectional |
+| `<-chan<T>` | `<-chan T` | receive-only |
+| `chan<-<T>` | `chan<- T` | send-only |
+
+A bidirectional channel converts to either directional type. Directional types do not convert back.
 
 ```xmcpp
-async void main() {
-    auto p = Promise<i32>.resolve(42);
-    auto v = await p;                     // 42
+auto unbuf = make(chan<i32>);       // unbuffered
+auto buf = make(chan<i32>, 8);      // buffered, capacity 8
+```
 
-    auto failed = Promise<i32>.reject(Error("failed"));
-    try {
-        auto x = await failed;
-    } catch (error e) {
-        println(e.message());
-    }
+- `make(chan<T>)` creates an unbuffered channel.
+- `make(chan<T>, n)` creates a buffered channel with capacity `n`. `n` must be `>= 0`.
+- The zero value of a channel is `nil`. Send and receive on a `nil` channel block forever.
+- `ch.size()` is the number of queued elements (Go `len(ch)`).
+- `ch.cap()` is the buffer capacity (Go `cap(ch)`).
 
-    auto next = p.then([](i32 value) { return value + 1; });
-    auto recovered = failed.catch([](error e) { return 0; });
+Send is a statement:
+
+```xmcpp
+ch <- 1;
+ch <- "ok";
+```
+
+Receive is a unary expression:
+
+```xmcpp
+auto v = <-ch;
+println(<-ch);
+```
+
+Comma-ok receive uses xmcpp multi-return destructuring, matching Go's `v, ok := <-ch`:
+
+```xmcpp
+auto [v, ok] = <-ch;
+if (!ok) {
+    println("channel closed");
 }
 ```
 
-- `Promise<T>.resolve(value)` creates a fulfilled Promise; `Promise<T>.reject(error)` creates a rejected Promise.
-- `p.then(onFulfilled)` returns a new Promise for the callback result; `p.catch(onRejected)` handles rejection.
-- `Promise.all(vector<Promise<T>>)` waits for all Promises and returns `Promise<vector<T>>` (rejects on the first rejection).
-- Cancellation/timeouts are not part of v0.2.
-- Promise callbacks and continuations run on the runtime's worker threads; avoid unsynchronized mutation of shared objects.
+- After `close(ch)`, remaining buffered values can still be received; further receives return the zero value of `T` with `ok == false`.
+- Sending on a closed channel is a runtime error.
+- Closing a `nil` channel or closing an already closed channel is a runtime error.
+- Only the sender should close a channel.
 
-### 14.4 Runtime Thread Pool and Scheduling
-
-- At startup, the runtime queries the number of logical CPU cores and creates exactly one worker thread per core.
-- At most N fibers run simultaneously, where N is the number of worker threads; other fibers are suspended and scheduled cooperatively.
-- A fiber yields at `await`, explicit `yield`, or runtime blocking operations.
-- `yield;` is a statement that cooperatively yields the current fiber, allowing other ready fibers to run.
-- The scheduler picks ready fibers and runs them on available worker threads.
+Range over a channel receives until the channel is closed and drained:
 
 ```xmcpp
-async void task(i32 n) {
+for (auto v : ch) {
+    println(v);
+}
+```
+
+### 14.3 select
+
+`select` waits on multiple channel operations, same shape as Go. It reuses `case` and `default`.
+
+```xmcpp
+i32 v = 0;
+select {
+case v = <-ch1:
+    println(v);
+case ch2 <- 1:
+    println("sent");
+case <-ch3:
+    println("received and discarded");
+default:
+    println("no channel ready");
+}
+```
+
+Rules:
+
+- Each `case` is a send, a receive, or a receive assignment. Receive assignment uses an already declared variable (`v = <-ch`) or a destructuring declaration (`auto [v, ok] = <-ch`).
+- If multiple cases are ready, one is chosen at random, as in Go.
+- If no case is ready and there is no `default`, `select` parks the current goroutine.
+- `default` runs immediately when no other case is ready.
+- An empty `select {}` parks forever.
+
+### 14.4 Blocking I/O, Scheduler, and Initial Threads
+
+The scheduler and process bootstrap copy Go.
+
+**I/O**
+
+- Source code uses ordinary blocking calls: file, console, network, channel send/receive, and `select`.
+- Channel send/receive, `select`, and network I/O park the current goroutine. Network I/O and other pollable descriptors use a netpoller, same as Go: the goroutine parks and the worker thread runs another goroutine.
+- File I/O and other blocking syscalls follow Go: the calling OS thread may block in the kernel; that thread does not count against `GOMAXPROCS`, and the runtime may start another thread so remaining goroutines keep running.
+- There is no function coloring. A function that does I/O has the same signature as a pure function.
+
+**G, M, P**
+
+- **G**: a goroutine.
+- **M**: an OS worker thread.
+- **P**: a processor context required to execute xmcpp code. An M must hold a P to run goroutines. An M blocked in a syscall may release its P.
+- The number of P's is `GOMAXPROCS`. At most `GOMAXPROCS` goroutines execute user code at the same time.
+
+**GOMAXPROCS**
+
+- `GOMAXPROCS` limits how many OS threads may execute user xmcpp code simultaneously.
+- If the environment variable `GOMAXPROCS` is a positive integer, that value is used and is not auto-updated.
+- Otherwise the default follows Go: the minimum of logical CPU count, process CPU affinity mask count, and on Linux the cgroup CPU quota/period rounded up. A fractional quota rounds up; a quota below 2 is raised to 2. The default is never below 2 unless the logical CPU count or CPU affinity mask count is below 2.
+- The runtime may refresh the default at most once per second when CPU count, affinity, or quota changes, unless a custom value was set. Idle processes may refresh less often.
+- Threads blocked in syscalls are unlimited by `GOMAXPROCS`.
+
+**Initial threads and bootstrap**
+
+- The process starts with one OS thread: the main thread (`m0` in Go).
+- Runtime startup creates `GOMAXPROCS` P's. The main thread holds the first P.
+- The first goroutine runs runtime startup and then the user's `main`. `main` is a goroutine.
+- Extra worker threads are created on demand when runnable goroutines need a thread and no idle M is available. The runtime does **not** pre-create one thread per CPU at startup.
+- The runtime also starts a system monitor thread that holds no P, matching Go's `sysmon`: it reclaims P's stuck in syscalls, preempts goroutines that have run too long, polls the netpoller, and may refresh default `GOMAXPROCS`.
+- The number of OS threads may exceed `GOMAXPROCS`. The runtime caps the thread count at 10000, same as Go's `maxmcount`.
+
+**Scheduling**
+
+- Each P has a local run queue; there is also a global run queue.
+- An idle P looks at its local queue, then the global queue, then steals about half of another P's local queue, same as Go.
+- New goroutines start with a small stack: minimum 2 KiB of user stack, matching Go's `stackMin`. The stack grows by copying into a larger contiguous stack.
+- Preemption follows Go: cooperative points at calls, channel ops, and blocking runtime calls, plus asynchronous preemption. The system monitor requests preemption of a goroutine that has run about 10 ms without yielding.
+- There is no `yield` keyword.
+
+```xmcpp
+void task(i32 n, chan<i32> done) {
     println(`running task ${n}`);
+    done <- n;
 }
 
-async void main() {
-    auto tasks = vector<Promise<void>>{};
+void main() {
+    auto done = make(chan<i32>, 1000);
     for (i32 i = 0; i < 1000; i++) {
-        tasks.push(task(i));
+        i32 n = i;
+        go task(n, done);
     }
-    for (auto p : tasks) {
-        await p;
+    for (i32 i = 0; i < 1000; i++) {
+        <-done;
     }
 }
 ```
 
 ### 14.5 Shared Data and Synchronization
 
-- Immutable `string` values are safe to share across fibers without locks.
-- Reference types can be shared across fibers; reads are safe, but concurrent unsynchronized mutation is a data race and undefined behavior.
-- v0.2 does not provide channels or built-in lock primitives; communicate via `Promise`/`await` or restrict shared data to immutable/read-only access. Channels and synchronization primitives are planned as future extensions.
+- Immutable `string` values are safe to share across goroutines without locks.
+- Channels are the primary communication and synchronization primitive.
+- Reference types can be shared; concurrent unsynchronized mutation is a data race.
+- Mutex, WaitGroup, and similar primitives are planned as `std.sync`, modeled after Go's `sync` package. They are not language keywords.
+
+```xmcpp
+void producer(chan<-<i32> out) {
+    for (i32 i = 0; i < 3; i++) {
+        out <- i;
+    }
+    close(out);
+}
+
+void main() {
+    auto ch = make(chan<i32>);
+    go producer(ch);
+    for (auto v : ch) {
+        println(v);
+    }
+}
+```
 
 ## 15. LLVM IR Generation
 
 - xmcpp compiles directly to LLVM IR; no traditional header/object separation for language-level modules.
 - Type mapping:
   - Value types (`bool`, `i8`..`i128`, `u8`..`u128`, `byte`, `char`, `f64`) map to direct LLVM integers/floats when unboxed; when stored as variables or in containers they may be boxed with reference counting.
-  - Reference types (`string`, `vector`, `map`, `set`, `array`, `decimal`, `optional`, `unknown`, user structs/classes, interfaces, closures, Promise) map to reference-counted heap objects / fat pointers.
+  - Reference types (`string`, `vector`, `map`, `set`, `array`, `decimal`, `optional`, `unknown`, `chan<T>`, user structs/classes, interfaces, closures) map to reference-counted heap objects / fat pointers.
   - `string` → `{ ptr, len, refcount }`-style header.
   - `vector<T>` → dynamic array with capacity + refcount; `map` → hash table + refcount; `decimal` → runtime decimal type with refcount.
   - `enum` → underlying integer representation.
 - Each module produces LLVM IR; modules are linked by the compiler/driver.
-- Exceptions and fibers are lowered to runtime calls provided by the runtime library.
+- Exceptions, goroutine spawn, channel operations, and `select` are lowered to runtime calls provided by the runtime library.
 - Compilation flow:
 
 ```text
 source.xmcpp → LLVM IR (.ll) → llc → object → link (static xmcpp runtime + used stdlib) → standalone executable
 ```
 
-- **Build output**: each program builds into a single standalone executable, similar to Go's `go build` output. The xmcpp runtime (reference counting, allocator, exception handling, fiber scheduler/thread pool, Promise, reflection metadata) and the used standard library code are statically linked into that file. The executable must not require an installed xmcpp toolchain, a separate runtime/VM, or extra dynamic libraries (`.so`/`.dll`/`.dylib`), apart from basic OS system libraries. It can be copied to another machine with the same OS and CPU architecture and run directly.
+- **Build output**: each program builds into a single standalone executable, similar to Go's `go build` output. The xmcpp runtime (reference counting, allocator, exception handling, goroutine scheduler, channels, reflection metadata) and the used standard library code are statically linked into that file. The executable must not require an installed xmcpp toolchain, a separate runtime/VM, or extra dynamic libraries (`.so`/`.dll`/`.dylib`), apart from basic OS system libraries. It can be copied to another machine with the same OS and CPU architecture and run directly.
 - `xmcpp run` uses the same compilation pipeline (temporary executable or in-memory JIT); `xmcpp build --emit-llvm` may emit `.ll` for inspection.
 
 ## 16. Standard Library Overview
@@ -1771,7 +1894,8 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 | `std.string` | string utility helpers not built into `string` |
 | `std.collections` | `sort`, `reverse`, `find`, etc. |
 | `std.json` | `to_json(value) -> string`, `from_json<T>(text) -> T` using reflection and field tags |
-| `std.http` | `http.get(url) -> Promise<Response>` (response has `.status`, `.body`); planned/optional in v0.2 |
+| `std.http` | `http.get(url) -> Response` (response has `.status`, `.body`); blocking call that parks the current goroutine; planned/optional in v0.2 |
+| `std.sync` | `Mutex`, `WaitGroup` and related primitives, modeled after Go `sync`; planned |
 | `std.env` | `args() -> vector<string>`, `exit(code: i32)` |
 | `std.error` | `Error`, `IoError` |
 
@@ -1794,16 +1918,16 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 | Compilation model | Multiple TUs + link | Direct LLVM IR generation |
 | Conditional compilation | Preprocessor | `#define`/`#const`/`#if*` + compiler flags |
 | Memory | Manual/RAII | All heap + reference counting + Go-style pointers (no pointer arithmetic) |
-| Concurrency | Threads / coroutines | Fibers + `Promise` / `async` / `await` |
+| Concurrency | Threads / coroutines | Goroutines + `chan` / `select` (Go model) |
 
 ## 18. Roadmap (Suggested)
 
 - v0.1: Core language + built-ins + LLVM backend (MVP)
-- v0.2: Complete spec (this document), generics constraints, collections, async/Promise runtime, reflection/decorators/tags, compile-time switches
-- v0.3: Interop with C libraries, standard library expansion, performance work
-- Future: weak references/cycle handling, channels/synchronization primitives, package manager, optional limited C++ compatibility mode
+- v0.2: Complete spec (this document), generics constraints, collections, goroutine/`chan`/`select` runtime, reflection/decorators/tags, compile-time switches
+- v0.3: Interop with C libraries, standard library expansion (`std.http`, `std.sync`), performance work
+- Future: weak references/cycle handling, package manager, optional limited C++ compatibility mode
 
 ---
 
 **Status**: Draft specification v0.3 for discussion and implementation.
-**Target**: Fast-to-compile, clean, LLVM-based language with C++ familiarity, Go-style ergonomics, and Node.js-style async.
+**Target**: Fast-to-compile, clean, LLVM-based language with C++ familiarity and Go-style goroutine concurrency.

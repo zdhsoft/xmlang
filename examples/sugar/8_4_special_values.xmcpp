@@ -23,6 +23,6 @@ void main() {
     process<i32>(42);
     process<string>("hi");
 
-    auto b = Box<i32>();
+    auto b = Box<i32>{};
     b.show();
 }

@@ -298,7 +298,7 @@ func isMemberWord(k lexer.Kind) bool {
 	case lexer.TokType, lexer.TokMap, lexer.TokSet, lexer.TokStringType, lexer.TokBool,
 		lexer.TokErrorType, lexer.TokPromise, lexer.TokArray, lexer.TokVector, lexer.TokOptional, lexer.TokUnknown,
 		lexer.TokStruct, lexer.TokClass, lexer.TokInterface, lexer.TokEnum, lexer.TokDefault, lexer.TokFrom,
-		lexer.TokAs:
+		lexer.TokAs, lexer.TokCatch:
 		return true
 	}
 	return false

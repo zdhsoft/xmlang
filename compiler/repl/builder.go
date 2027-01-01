@@ -71,7 +71,7 @@ func (t *toolchain) compileObjects() error {
 	if _, err := os.Stat(sysC); err != nil {
 		return fmt.Errorf("platform syscall source not found in %s", t.runtimeDir)
 	}
-	if out, err := t.runClang("-c", t.optLevel, "-Wno-override-module", "-DXMCPP_RUNTIME_HAS_SYSCALL", rtC, "-o", t.runtimeObj); err != nil {
+	if out, err := t.runClang("-c", t.optLevel, "-Wno-override-module", "-Wno-deprecated-declarations", "-D_XOPEN_SOURCE=700", "-DXMCPP_RUNTIME_HAS_SYSCALL", rtC, "-o", t.runtimeObj); err != nil {
 		return fmt.Errorf("failed to compile runtime: %v\n%s", err, out)
 	}
 	if out, err := t.runClang("-c", t.optLevel, "-Wno-override-module", "-DXMCPP_RUNTIME_HAS_SYSCALL", sysC, "-o", t.sysObj); err != nil {
@@ -106,6 +106,8 @@ func (t *toolchain) link(ir string) (string, error) {
 	out, err := t.runClang(
 		t.optLevel,
 		"-Wno-override-module",
+		"-Wno-deprecated-declarations",
+		"-D_XOPEN_SOURCE=700",
 		"-DXMCPP_RUNTIME_HAS_SYSCALL",
 		t.progLL, t.runtimeObj, t.sysObj,
 		"-lpthread", "-lm",

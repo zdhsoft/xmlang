@@ -27,6 +27,7 @@ type fnCtx struct {
 	terminated bool
 	dropped    map[string]bool
 	fnEnded    bool
+	tryDepth   int
 	// deferStack tracks active lexical blocks for LIFO cleanup on normal exit,
 	// return, break, and out. Each entry records the ctrl depth at push time so
 	// break/out/continue can drain the scopes they leave behind.
@@ -166,7 +167,18 @@ func (c *fnCtx) build() string {
 	return b.String()
 }
 
+func (g *gen) emitTryLeaves() {
+	c := g.curFn
+	if c == nil {
+		return
+	}
+	for i := 0; i < c.tryDepth; i++ {
+		c.emit("  call void @xm_try_leave()")
+	}
+}
+
 func (g *gen) defaultRet() string {
+	g.emitTryLeaves()
 	if c := g.curFn; c != nil && c.retT != nil && c.retT.Kind == types.KindPromise {
 		p := g.wrapPromise("", c.retT.Elem)
 		return xm.StringCat("  ret ptr ", p)
@@ -235,7 +247,12 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	savedFunc := g.curFunc
 	g.curSubst = g.substFor(fn)
 	g.curFunc = fn
-	c := g.newFn(name, params, ptypes, fn.Result)
+	asyncSpawn := fn.IsAsync && fn.Decl != nil && fn.Decl.Body != nil && !fn.IsCtor && !fn.IsDtor
+	bodyName := name
+	if asyncSpawn {
+		bodyName = xm.StringCat(name, "_run")
+	}
+	c := g.newFn(bodyName, params, ptypes, fn.Result)
 	g.curFn = c
 	argIdx := 0
 	if fn.Receiver != nil && !fn.IsStatic {
@@ -274,14 +291,43 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	if fn.IsCtor && fn.Receiver != nil {
 		g.emitCtorPrologue(fn, c)
 	}
+	asyncWrap := fn.Decl != nil && fn.Decl.Async
+	var asyncCatch, asyncDone string
+	if asyncWrap {
+		buf := c.temp()
+		c.emit(xm.StringCat("  ", buf, " = alloca [48 x i32], align 16"))
+		c.emit(xm.StringCat("  call void @xm_try_enter(ptr ", buf, ")"))
+		c.tryDepth++
+		rv := c.temp()
+		c.emit(xm.StringCat("  ", rv, " = call i64 @setjmp(ptr ", buf, ")"))
+		matched := c.temp()
+		c.emit(xm.StringCat("  ", matched, " = icmp ne i64 ", rv, ", 0"))
+		asyncCatch = c.label("async_catch")
+		asyncDone = c.label("async_body")
+		c.emit(xm.StringCat("  br i1 ", matched, ", label %", asyncCatch, ", label %", asyncDone))
+		c.emit(xm.StringCat(asyncDone, ":"))
+		c.terminated = false
+	}
+	bodyEnded := false
 	if fn.Decl != nil && fn.Decl.Body != nil {
-		g.emitNonTargetBlock(fn.Decl.Body)
+		bodyEnded = g.emitNonTargetBlock(fn.Decl.Body)
+	}
+	if asyncWrap && !c.fnEnded && !bodyEnded {
+		c.emit("  call void @xm_try_leave()")
+		if c.tryDepth > 0 {
+			c.tryDepth--
+		}
 	}
 	if !c.fnEnded {
-		c.emit(g.defaultRet())
+		if bodyEnded {
+			c.emit("  unreachable")
+		} else {
+			c.emit(g.defaultRet())
+		}
 		c.terminated = true
 		c.fnEnded = true
 	} else if !c.terminated {
+		g.emitTryLeaves()
 		if c.retLL == "void" {
 			c.emit("  ret void")
 		} else {
@@ -289,10 +335,116 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 		}
 		c.terminated = true
 	}
+	if asyncWrap {
+		c.emit(xm.StringCat(asyncCatch, ":"))
+		c.terminated = false
+		c.emit("  call void @xm_try_leave()")
+		exc := c.temp()
+		c.emit(xm.StringCat("  ", exc, " = call ptr @xm_exc_current()"))
+		box := c.temp()
+		c.emit(xm.StringCat("  ", box, " = call ptr @xm_box_ref(i64 18, ptr ", exc, ")"))
+		rej := c.temp()
+		c.emit(xm.StringCat("  ", rej, " = call ptr @xm_promise_reject(ptr ", box, ")"))
+		c.emit(xm.StringCat("  ret ptr ", rej))
+		c.terminated = true
+		c.fnEnded = true
+	}
 	g.curFn = saved
 	g.curSubst = savedSubst
 	g.curFunc = savedFunc
 	g.bodies = append(g.bodies, c.build())
+	if asyncSpawn {
+		g.bodies = append(g.bodies, g.emitAsyncWrapper(fn, name, bodyName, params, ptypes)...)
+	}
+}
+
+func (g *gen) emitAsyncWrapper(fn *checker.FuncInfo, wrapName, bodyName, params string, ptypes []*types.Type) []string {
+	thunk := xm.StringCat(wrapName, "_thunk")
+	var thunkIR strings.Builder
+	thunkIR.WriteString(xm.StringCat("define internal void @", thunk, "(ptr %promise, ptr %pack) {\n"))
+	thunkIR.WriteString("entry:\n")
+	var callArgs []string
+	for i, t := range ptypes {
+		lt := "ptr"
+		if t != nil {
+			lt = g.llType(t)
+			if lt == "void" {
+				lt = "ptr"
+			}
+		}
+		slot := xm.StringCat("%s", xm.I(i))
+		thunkIR.WriteString(xm.StringCat("  ", slot, " = getelementptr inbounds i8, ptr %pack, i64 ", xm.I(int64(i*16)), "\n"))
+		loaded := xm.StringCat("%a", xm.I(i))
+		if lt == "ptr" || lt == "double" || lt == "i128" {
+			thunkIR.WriteString(xm.StringCat("  ", loaded, " = load ", lt, ", ptr ", slot, "\n"))
+		} else {
+			raw := xm.StringCat("%r", xm.I(i))
+			thunkIR.WriteString(xm.StringCat("  ", raw, " = load i64, ptr ", slot, "\n"))
+			if lt == "i64" {
+				loaded = raw
+			} else if lt == "i1" {
+				thunkIR.WriteString(xm.StringCat("  ", loaded, " = trunc i64 ", raw, " to i1\n"))
+			} else {
+				thunkIR.WriteString(xm.StringCat("  ", loaded, " = trunc i64 ", raw, " to ", lt, "\n"))
+			}
+		}
+		callArgs = append(callArgs, xm.StringCat(lt, " ", loaded))
+	}
+	thunkIR.WriteString(xm.StringCat("  %pr = call ptr @", bodyName, "(", strings.Join(callArgs, ", "), ")\n"))
+	thunkIR.WriteString("  call void @xm_promise_complete_from(ptr %promise, ptr %pr)\n")
+	thunkIR.WriteString("  call void @xm_release(ptr %pr)\n")
+	for i, t := range ptypes {
+		if t != nil && isRefType(t) {
+			thunkIR.WriteString(xm.StringCat("  call void @xm_release(ptr %a", xm.I(i), ")\n"))
+		}
+	}
+	thunkIR.WriteString("  call void @free(ptr %pack)\n")
+	thunkIR.WriteString("  ret void\n}\n")
+
+	var wrap strings.Builder
+	wrap.WriteString(xm.StringCat("define internal ptr @", wrapName, "(", params, ") {\n"))
+	wrap.WriteString("entry:\n")
+	n := len(ptypes)
+	if n == 0 {
+		n = 1
+	}
+	wrap.WriteString(xm.StringCat("  %pack = call ptr @malloc(i64 ", xm.I(int64(n*16)), ")\n"))
+	for i, t := range ptypes {
+		lt := "ptr"
+		if t != nil {
+			lt = g.llType(t)
+			if lt == "void" {
+				lt = "ptr"
+			}
+		}
+		slot := xm.StringCat("%s", xm.I(i))
+		wrap.WriteString(xm.StringCat("  ", slot, " = getelementptr inbounds i8, ptr %pack, i64 ", xm.I(int64(i*16)), "\n"))
+		arg := xm.StringCat("%arg", xm.I(i))
+		if lt == "ptr" || lt == "double" || lt == "i128" {
+			wrap.WriteString(xm.StringCat("  store ", lt, " ", arg, ", ptr ", slot, "\n"))
+		} else if lt == "i64" {
+			wrap.WriteString(xm.StringCat("  store i64 ", arg, ", ptr ", slot, "\n"))
+		} else if lt == "i1" {
+			ext := xm.StringCat("%e", xm.I(i))
+			wrap.WriteString(xm.StringCat("  ", ext, " = zext i1 ", arg, " to i64\n"))
+			wrap.WriteString(xm.StringCat("  store i64 ", ext, ", ptr ", slot, "\n"))
+		} else {
+			ext := xm.StringCat("%e", xm.I(i))
+			op := "sext"
+			if t != nil && (t.Kind == types.KindUint || t.Kind == types.KindByte) {
+				op = "zext"
+			}
+			wrap.WriteString(xm.StringCat("  ", ext, " = ", op, " ", lt, " ", arg, " to i64\n"))
+			wrap.WriteString(xm.StringCat("  store i64 ", ext, ", ptr ", slot, "\n"))
+		}
+		if t != nil && isRefType(t) {
+			wrap.WriteString(xm.StringCat("  call void @xm_retain(ptr ", arg, ")\n"))
+		}
+	}
+	wrap.WriteString("  %p = call ptr @xm_promise_pending()\n")
+	wrap.WriteString(xm.StringCat("  call void @xm_fiber_spawn(ptr @", thunk, ", ptr %p, ptr %pack)\n"))
+	wrap.WriteString("  ret ptr %p\n}\n")
+	return []string{thunkIR.String(), wrap.String()}
 }
 
 // substFor builds the type-parameter substitution environment for a
@@ -772,9 +924,9 @@ func (g *gen) emitBlockScoped(b *ast.BlockStmt, explicit bool) {
 
 // emitNonTargetBlock emits a `{ ... }` that is not a target for block-level
 // break/out (if/else branches, try/catch/finally, function and lambda bodies).
-func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) {
+func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) bool {
 	if b == nil {
-		return
+		return false
 	}
 	c := g.curFn
 	end := c.label("block_end")
@@ -785,6 +937,7 @@ func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) {
 		}
 		g.stmt(s)
 	}
+	ended := c.terminated
 	if !c.terminated {
 		g.emitDefersTop()
 		c.emit(xm.StringCat("  br label %", end))
@@ -792,6 +945,7 @@ func (g *gen) emitNonTargetBlock(b *ast.BlockStmt) {
 	c.emit(xm.StringCat(end, ":"))
 	g.popDeferScope()
 	c.terminated = false
+	return ended
 }
 
 // emitBranchBody emits a branch body. The `{ ... }` braces of an if/else
@@ -1055,6 +1209,7 @@ func (g *gen) defaultContainer(t *types.Type) (string, bool) {
 		elem := t.Elem
 		v := c.temp()
 		c.emit(xm.StringCat("  ", v, " = call ptr @xm_vec_new(i64 ", xm.I(elemSizeOf(elem)), ", i64 ", xm.I(boolInt(isRefType(elem))), ")"))
+		c.emit(xm.StringCat("  call void @xm_vec_set_tid(ptr ", v, ", i64 ", xm.I(runtimeTypeID(elem)), ")"))
 		return v, true
 	case types.KindMap:
 		keyT := t.Key
@@ -1075,6 +1230,7 @@ func (g *gen) defaultContainer(t *types.Type) (string, bool) {
 		}
 		a := c.temp()
 		c.emit(xm.StringCat("  ", a, " = call ptr @xm_array_new(i64 ", xm.I(n), ", i64 ", xm.I(elemSizeOf(elem)), ", i64 ", xm.I(boolInt(isRefType(elem))), ")"))
+		c.emit(xm.StringCat("  call void @xm_array_set_tid(ptr ", a, ", i64 ", xm.I(runtimeTypeID(elem)), ")"))
 		return a, true
 	}
 	return "", false
@@ -1956,6 +2112,7 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 			g.dropRef(box)
 		}
 		g.emitAllDefers()
+		g.emitTryLeaves()
 		c.emit(xm.StringCat("  ret ptr ", vec))
 		c.terminated = true
 		c.fnEnded = true
@@ -1963,6 +2120,7 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 	}
 	if s.Value == nil {
 		g.emitAllDefers()
+		g.emitTryLeaves()
 		if c.retT != nil && c.retT.Kind == types.KindPromise {
 			p := g.wrapPromise("", c.retT.Elem)
 			c.emit(xm.StringCat("  ret ptr ", p))
@@ -1982,12 +2140,14 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 	if c.retLL == "void" && (c.retT == nil || c.retT.Kind != types.KindPromise) {
 		g.dropTmp(val, vt)
 		g.emitAllDefers()
+		g.emitTryLeaves()
 		c.emit("  ret void")
 	} else {
 		retSlot := c.temp()
 		c.emit(xm.StringCat("  ", retSlot, " = alloca ", c.retLL))
 		c.emit(xm.StringCat("  store ", c.retLL, " ", val, ", ptr ", retSlot))
 		g.emitAllDefers()
+		g.emitTryLeaves()
 		rv := c.temp()
 		c.emit(xm.StringCat("  ", rv, " = load ", c.retLL, ", ptr ", retSlot))
 		c.emit(xm.StringCat("  ret ", c.retLL, " ", rv))
@@ -2002,6 +2162,7 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 	buf := c.temp()
 	c.emit(xm.StringCat("  ", buf, " = alloca [48 x i32], align 16"))
 	c.emit(xm.StringCat("  call void @xm_try_enter(ptr ", buf, ")"))
+	c.tryDepth++
 	rv := c.temp()
 	c.emit(xm.StringCat("  ", rv, " = call i64 @setjmp(ptr ", buf, ")"))
 	matched := c.temp()
@@ -2018,12 +2179,18 @@ func (g *gen) tryStmt(s *ast.TryStmt) {
 	})
 	if !c.terminated {
 		c.emit("  call void @xm_try_leave()")
+		if c.tryDepth > 0 {
+			c.tryDepth--
+		}
 		c.emit(xm.StringCat("  br label %", afterL, "_done"))
 	}
 	c.emit(xm.StringCat(catchL, ":"))
 	c.terminated = false
 	// Pop the try frame on the catch path (xm_throw doesn't pop).
 	c.emit("  call void @xm_try_leave()")
+	if c.tryDepth > 0 {
+		c.tryDepth--
+	}
 	// Exception path: run defers from scopes opened inside the try body (LIFO).
 	for i := len(innerDefers) - 1; i >= 0; i-- {
 		val, vt := g.expr(innerDefers[i])

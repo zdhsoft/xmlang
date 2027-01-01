@@ -14,19 +14,19 @@ const KEYWORDS = new Set([
   'break', 'continue', 'out', 'return', 'defer', 'try', 'catch', 'finally', 'throw',
   'this', 'super', 'static', 'public', 'protected', 'private',
   'override', 'virtual', 'final', 'impl', 'init', 'operator', 'where',
-  'async', 'await', 'Promise', 'yield', 'reflect', 'nameof',
+  'go', 'chan', 'select', 'reflect', 'nameof',
 ]);
 
 // 被视为类型关键字/内建类型名的 token 文本
 const TYPE_KEYWORDS = new Set([
   'void', 'bool', 'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128',
   'byte', 'char', 'f64', 'decimal', 'string', 'int', 'uint', 'array', 'vector', 'map',
-  'set', 'optional', 'unknown', 'error', 'Promise', 'auto',
+  'set', 'optional', 'unknown', 'error', 'chan', 'auto',
 ]);
 
 // 注意：>< 位移运算不合并成 << / >>，这样 `vector<vector<i32>>` 的嵌套 `>` 可以直接按单个 token 解析。
 const MULTI_OPS = [
-  '...', '..=', '..', '::', ':=', '?.', '??', '->', '.*',
+  '...', '..=', '..', '::', ':=', '?.', '??', '<-', '->', '.*',
   '==', '!=', '<=', '>=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '%=',
   '&=', '|=', '^=',
 ];

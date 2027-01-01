@@ -28,7 +28,7 @@ public:
 
 [i32, error] parse_port(string text) {
     if (text == "") {
-        return [0, FileError(400, "empty port")];
+        return [0, FileError{400, "empty port"}];
     }
     return [i32(text), nil];
 }
@@ -53,7 +53,7 @@ void main() {
     auto port_opt = optional<i32>{port};
     println(port_opt ?? 80);                         // 空值合并
 
-    auto user = User("alice", 18);
+    auto user = User{"alice", 18};
     println(user?.greet());                          // 可选链
     println(user.name ?? "anonymous");
 

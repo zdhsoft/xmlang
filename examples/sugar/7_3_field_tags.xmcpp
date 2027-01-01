@@ -20,6 +20,6 @@ void main() {
     println(name_field.tag("json"));      // "name"
     println(name_field.tag("xml"));       // "user_name"
 
-    auto product = Product("p1", 9.5);
+    auto product = Product{"p1", 9.5};
     println(product.id);
 }

@@ -55,11 +55,11 @@ langlib/
 | `std.console` | `os.Stdin/Stdout/Stderr` | `Console`、`ConsoleFile`、标准流、终端检测、清屏 |
 | `std.env` | `os.Args` / `os.Exit` | `args()`、`exit(code)` |
 | `std.error` | 标准错误类型 | `Error impl: error`、`IoError impl: error`、`FileError impl: error` |
-| `std.fs` | 文件操作 | `File`、`open`、`readFile`、`writeFile`、`exists`；失败抛出 `FileError` |
+| `std.fs` | 文件操作 | `File`、`open`、`readFile`、`writeFile`、`exists`；失败抛出 `FileError`；`~File()` 自动关闭 |
 | `std.math` | 常用数学函数 | `abs`、`min`、`max`、`sqrt`、`pow`、`sin`、`cos`、`tan`、`floor`、`ceil`、`round`、`PI` |
 | `std.string` | 字符串工具 | `is_blank`、`repeat`、`join`，以及内建方法的模块级封装 |
 | `std.collections` | 集合算法 | `sort`、`reverse`、`find`、`contains` |
-| `std.json` | JSON | `to_json`、`from_json<T>`，按字段 tag `json` 序列化；`json:"-"` 忽略字段 |
+| `std.json` | JSON | `to_json`、`from_json<T>`，按字段 tag `json` 序列化；`json:"-"` 忽略字段；`omitempty` 省略空值；支持 `vector`/`array` |
 | `internal.syscall` | `syscall` | 按平台转发到 macOS / Linux / Windows |
 | `internal.strconv` | `strconv.Itoa` / `FormatInt` | 整数转十进制字符串 |
 | `internal.bufio` | `bufio.Reader.ReadString` | 缓冲读行 |

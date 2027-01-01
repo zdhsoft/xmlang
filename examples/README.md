@@ -51,7 +51,7 @@ go build -o dist/xmcpp ./compiler/cmd/xmcpp
 | 5.4 | `out` | `examples/sugar/5_4_out.xmcpp` |
 | 5.5 | `defer` | `examples/sugar/5_5_defer.xmcpp` |
 | 5.6 | 异常处理 | `examples/sugar/5_6_exceptions.xmcpp` |
-| 5.7 | `async` / `await` / `Promise` | `examples/sugar/5_7_async.xmcpp` |
+| 5.7 | `go` / `chan` / `select` | `examples/sugar/5_7_goroutine.xmcpp` |
 | 6.1 | 可变参数 | `examples/sugar/6_1_variadic.xmcpp` |
 | 6.2 | 函数重载 | `examples/sugar/6_2_overload.xmcpp` |
 | 6.3 | 默认虚函数 | `examples/sugar/6_3_virtual.xmcpp` |
@@ -76,4 +76,4 @@ go build -o dist/xmcpp ./compiler/cmd/xmcpp
 ./dist/xmcpp run examples/sugar/8_5_system_defs.xmcpp --debug
 ```
 
-示例按 `docs/syntactic-sugar.md` 书写。当前编译器对其中少数写法仍不能完整运行，例如枚举遍历、`async`/`await`、`[T, error]` 多返回值、成员函数引用、部分 `unknown` 装箱、反射运行时，以及 `@default(...)` 装饰器解析。这些文件仍保留对应语法，便于对照文档。
+示例按 `docs/syntactic-sugar.md` 书写。当前编译器尚未实现新的 `go` / `chan` / `select` 并发模型，`5_7_goroutine.xmcpp` 仅用于对照文档。其余示例已按最新语法糖书写，并可编译运行。

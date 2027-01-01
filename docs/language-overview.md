@@ -13,7 +13,7 @@
 | 内存模型 | 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算） |
 | 面向对象 | `struct` 全 public、可有方法/模板、方法非虚、不支持派生；`class` 支持方法、单继承，用 `impl:` 实现接口；接口供编译器检查实现，并可作为变量、参数、返回值和字段类型 |
 | 泛型 | 简化泛型 + 约束，单态化，无 SFINAE |
-| 并发 | 纤程 + `Promise` / `async` / `await`，工作线程数 = CPU 核心数 |
+| 并发 | 对齐 Go：`go` / `chan` / `select`，G-M-P 调度，`GOMAXPROCS` 默认按逻辑 CPU、亲和性与 Linux cgroup 配额，启动时只有主线程 |
 | 错误处理 | 内建 `error` 接口；`try`/`catch`/`finally`/`throw`；多返回值 `[T, error]`；`optional<T>` |
 | 元编程 | 反射、装饰器、字段 tag |
 | 输出 | LLVM IR；构建产物为单一独立可执行文件（类似 Go `go build`，内嵌运行时与标准库） |
@@ -44,6 +44,7 @@ export i32 add(i32 a, i32 b) {
 - `byte`、`char`（32 位 Unicode 码点）
 - `bool`、`nil`
 - 容器：`array<T, N>`、`vector<T>`、`map<K, V>`、`set<T>`、`optional<T>`、`unknown`
+- 通道：`chan<T>`（Go 风格，见并发一节）
 - 枚举：`enum`（不可变、可遍历、支持 `.name()`）
 
 ## 函数与控制流
@@ -144,21 +145,27 @@ struct Pair<T> {
 ## 并发
 
 ```xmcpp
-async string fetch(string url) {
-    auto data = await http.get(url);
+string fetch(string url) {
+    auto data = http.get(url);     // 普通阻塞调用，运行时挂起当前 goroutine
     return data.body;
 }
 
-async void main() {
-    auto p = fetch("https://example.com");
-    auto result = await p;
+void main() {
+    auto done = make(chan<string>);
+    go [&]() {
+        done <- fetch("https://example.com");
+    }();
+    auto result = <-done;
     println(result);
 }
 ```
 
-- `async` 返回 `Promise<T>`；`await` 只挂起当前纤程，不阻塞工作线程
-- `Promise.resolve` / `Promise.reject` / `then` / `catch` / `Promise.all`
-- `yield;` 显式让出；v0.2 无 channel/锁原语，避免无同步的共享可变写入
+- 关键字与 Go 相同：`go`、`chan`、`select`
+- 没有 `async` / `await` / `Promise`；任意函数都可以 `go f()`
+- I/O 写成同步阻塞调用；网络 I/O 走 netpoller，只挂起当前 goroutine；文件等阻塞系统调用对齐 Go，可能阻塞 OS 线程且不计入 `GOMAXPROCS`
+- 调度与初始线程对齐 Go：G-M-P、`GOMAXPROCS`、启动时只有主线程，额外线程按需创建
+- `make(chan<T>)` / `make(chan<T>, n)`、`ch <- v`、`<-ch`、`close(ch)`、`select`
+- `main` 返回后进程退出；需要等待其他 goroutine 时用 channel
 
 ## 错误处理
 
@@ -179,7 +186,7 @@ void main() {
 - `throw expr`、`throw;` 重抛
 - `catch (error e)` 匹配任意通过 `impl: error` 实现该接口的类型；`catch (...)` 必须最后
 - 也可返回 `[T, error]` 或 `optional<T>`
-- `await` 被拒绝的 Promise 在 `await` 处抛出异常
+- 未捕获异常终止当前 goroutine；若发生在 `main` 则终止程序
 
 ## 反射、装饰器与 Tag
 

@@ -126,7 +126,7 @@ function parseTypeRef(tokens, i, end) {
     return finishTypeSuffix(tokens, j, n, `(${args.join(', ')})`);
   }
 
-  if (!(t.kind === 'ident' || TYPE_KEYWORDS.has(t.text) || t.kind === 'keyword' && t.text === 'Promise')) {
+  if (!(t.kind === 'ident' || TYPE_KEYWORDS.has(t.text) || t.kind === 'keyword' && t.text === 'chan')) {
     return null;
   }
 
@@ -524,13 +524,12 @@ function parseFileModel(text, filePath, opts) {
       exported = true;
       i++;
     }
-    // 顶层修饰符（async/static/extern 可能出现在类型前）
+    // 顶层修饰符（static/extern 可能出现在类型前）
     let mod = true;
     while (mod && i < n) {
       mod = false;
       const m = tokens[i].text;
-      if (m === 'async') { isAsync = true; i++; mod = true; }
-      else if (m === 'static') { isStatic = true; i++; mod = true; }
+      if (m === 'static') { isStatic = true; i++; mod = true; }
       else if (m === 'extern') { isExtern = true; i++; mod = true; }
       else if (m === 'export') { exported = true; i++; mod = true; }
     }
@@ -888,7 +887,6 @@ function parseFuncRest(model, tokens, i, text, matchClose, info) {
     returnType: info.returnType,
     params: pr.params,
     typeParams: info.typeParams || [],
-    async: isAsync,
     static: isStatic,
     extern: !!info.isExtern,
     virtual: isVirtual,
@@ -911,7 +909,6 @@ function parseFuncRest(model, tokens, i, text, matchClose, info) {
 }
 
 function finishFunc(model, fd, startTok, flags) {
-  if (flags.isAsync) fd.async = true;
   if (flags.isStatic) fd.static = true;
   if (flags.isExtern) fd.extern = true;
   if (flags.exported) fd.export = true;
@@ -1045,7 +1042,6 @@ function parseClassDecl(model, tokens, i, text, matchClose, flags) {
       if (m === 'virtual') { isVirtual = true; j++; continue; }
       if (m === 'override') { isOverride = true; j++; continue; }
       if (m === 'final') { isFinal = true; j++; continue; }
-      if (m === 'async') { isAsync = true; j++; continue; }
       break;
     }
     if (j >= closeIdx) break;

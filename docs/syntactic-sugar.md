@@ -42,7 +42,7 @@
 | 5.4 | 语句块跳出 | `out;` / `out label;` | 跳出最近或指定标签的语句块 |
 | 5.5 | `defer` | `defer expr;` | 所在语句块退出时按 LIFO 执行清理 |
 | 5.6 | 异常处理 | `try` / `catch` / `finally` / `throw`、`catch (...)` | 按类型捕获异常、兜底捕获及统一清理 |
-| 5.7 | 异步语法 | `async` / `await` / `Promise<T>` | 纤程并发，调用 async 函数返回 Promise |
+| 5.7 | goroutine 并发 | `go` / `chan<T>` / `select` | 对齐 Go：启动并发、channel 通信、多路等待 |
 | 6.1 | 可变参数 | `f(...args)` | 把多余实参收集为 `vector` |
 | 6.2 | 函数重载 | 同名不同参数类型 | 按实参类型选择函数 |
 | 6.3 | 默认虚函数 | `class` 成员函数省略 `virtual`，`override` 可选 | 通过基类引用动态派发；`struct` 方法非虚 |
@@ -414,7 +414,7 @@ auto [r1, r2, ...] = func(实参列表);
 ```xmcpp
 [i32, error] divide(i32 a, i32 b) {
     if (b == 0) {
-        return [0, Error("div by zero")];
+        return [0, Error{"div by zero"}];
     }
     return [a / b, nil];
 }
@@ -1014,7 +1014,7 @@ void main() {
 **规则**
 
 - `nil` 表示“没有对象”。
-- 只有引用类型可以为 `nil`：`string`、`vector`、`map`、`set`、`array`、`optional<T>`、`decimal`、`unknown`、`class` 对象、接口、函数引用、`Promise`、指针等。
+- 只有引用类型可以为 `nil`：`string`、`vector`、`map`、`set`、`array`、`optional<T>`、`decimal`、`unknown`、`chan<T>`、`class` 对象、接口、函数引用、指针等。
 - 值类型（`i32`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
 - 与 `nil` 比较用于检查引用是否为空。
 - 对 `nil` 引用解引用或调用方法会产生运行时错误。
@@ -1061,7 +1061,7 @@ void main() {
 **规则**
 
 - 使用 C++ 风格的 `for (auto x : container)` 统一遍历容器。
-- 适用于 `vector`、`array`、`map`、`set`、范围表达式以及枚举。
+- 适用于 `vector`、`array`、`map`、`set`、范围表达式、枚举，以及 `chan<T>`（持续接收直到关闭并取空）。
 - `auto` 自动推断元素类型。
 - 来源：`requirements.md` §3.2、§7；`language-spec.md` §4.5、§6.4。
 
@@ -1305,7 +1305,7 @@ public:
 };
 
 void risky() {
-    throw MyError("something went wrong");
+    throw MyError{"something went wrong"};
 }
 
 void main() {
@@ -1361,60 +1361,94 @@ void main() {
 - `catch (...)` 捕获所有异常。
 - `finally` 无论 `try` 块正常完成、`return` 还是抛出异常都会执行；它在匹配的 `catch` 之后、离开整个 `try` 语句之前执行。
 - 异常是引用计数的堆对象。
-- 未捕获的异常会终止当前纤程（若在 `main` 中则终止程序）。
+- 未捕获的异常会终止当前 goroutine（若在 `main` 中则终止程序）。
 - 抛出异常时 `defer` 仍会执行。
 - 内建 `error` 接口包含 `code()` 和 `message()`；类须写 `impl: error`（或继承已实现该接口的基类）并提供匹配方法，才能作为 `error` 使用。
 - 来源：`language-spec.md` §10；`requirements.md` §10。
 
 ---
 
-### 5.7 `async` / `await` / `Promise`
+### 5.7 `go` / `chan` / `select`
 
 **语法**
 
 ```xmcpp
-async ReturnType func(...) {
-    auto x = await promise;
-    return ...;
-}
+go f(...);                       // 启动 goroutine
+go obj.method(...);
+go [&]() { ... }();
 
-auto p = func(...);          // 返回 Promise<ReturnType>
-auto v = await p;            // 等待结果
+auto ch = make(chan<T>);         // 无缓冲
+auto buf = make(chan<T>, n);     // 有缓冲
+ch <- value;                     // 发送
+auto v = <-ch;                   // 接收
+auto [v, ok] = <-ch;             // comma-ok 接收
+close(ch);
+
+i32 v = 0;
+select {
+case v = <-ch1:
+    ...
+case ch2 <- value:
+    ...
+default:
+    ...
+}
 ```
 
 **示例**
 
 ```xmcpp
-async string fetch_user(i32 id) {
-    auto data = await http.get(`/user/${id}`);
-    return data.body;
+string fetch_user(i32 id) {
+    return `user-${id}`;
 }
 
-async vector<string> load_all() {
-    auto p1 = fetch_user(1);
-    auto p2 = fetch_user(2);
-    return { await p1, await p2 };
+vector<string> load_all() {
+    auto ch1 = make(chan<string>);
+    auto ch2 = make(chan<string>);
+    go [&]() { ch1 <- fetch_user(1); }();
+    go [&]() { ch2 <- fetch_user(2); }();
+    return { <-ch1, <-ch2 };
 }
 
-async void main() {
-    auto p = fetch_user(1);           // Promise<string>
-    auto user = await p;
+void main() {
+    auto done = make(chan<string>);
+    go [&]() {
+        done <- fetch_user(1);
+    }();
+    auto user = <-done;
     println(user);
 
-    auto resolved = Promise<i32>.resolve(42);
-    auto v = await resolved;          // 42
-    println(v);
+    auto names = load_all();
+    println(names.size());
+
+    auto jobs = make(chan<i32>, 2);
+    jobs <- 1;
+    jobs <- 2;
+    close(jobs);
+    for (auto n : jobs) {
+        println(n);
+    }
+
+    auto idle = make(chan<i32>);
+    i32 v = 0;
+    select {
+    case v = <-idle:
+        println(v);
+    default:
+        println("no value");
+    }
 }
 ```
 
 **规则**
 
-- 调用 `async` 函数返回 `Promise<T>`。
-- `await promise` 挂起当前纤程，直到 Promise 完成并返回结果。
-- `await` 只挂起当前纤程，不阻塞工作线程。
-- `Promise<T>` 是内建类型，也是引用计数的堆对象。
-- 并发模型采用纤程 + Promise（Node.js 风格）；运行时使用线程池，工作线程数等于 CPU 逻辑核心数。
-- `Promise<T>.resolve(value)` 可手动创建一个已完成的 Promise。
+- 并发模型完全对齐 Go goroutine；关键字为 `go`、`chan`、`select`。
+- 不提供 `async` / `await` / `yield` / `Promise`。
+- 任意普通函数都可以 `go` 出去；I/O 写成同步阻塞调用。网络 I/O 走 netpoller，只挂起当前 goroutine；文件等阻塞系统调用对齐 Go，可能阻塞 OS 线程且不计入 `GOMAXPROCS`。
+- 调度与初始线程对齐 Go：`GOMAXPROCS` 个 P，启动时只有主线程，额外工作线程按需创建。
+- `chan<T>` 是内建引用类型；`nil` channel 上的发送和接收会永久阻塞。
+- `go` 调用的返回值被丢弃，结果通过 channel 传回。
+- `main` 返回后进程退出，不等待其他 goroutine。
 - 来源：`language-spec.md` §14；`requirements.md` §9。
 
 ---
@@ -2191,7 +2225,7 @@ void main() {
     process<i32>(42);
     process<string>("hi");
 
-    auto b = Box<i32>();
+    auto b = Box<i32>{};
     b.show();
 }
 ```
@@ -2295,7 +2329,7 @@ public:
 
 [i32, error] parse_port(string text) {
     if (text == "") {
-        return [0, FileError(400, "empty port")];
+        return [0, FileError{400, "empty port"}];
     }
     return [i32(text), nil];
 }
@@ -2320,7 +2354,7 @@ void main() {
     auto port_opt = optional<i32>{port};
     println(port_opt ?? 80);                         // 空值合并
 
-    auto user = User("alice", 18);
+    auto user = User{"alice", 18};
     println(user?.greet());                          // 可选链
     println(user.name ?? "anonymous");
 
@@ -2351,7 +2385,7 @@ void main() {
 | `switch` | 支持整数和枚举分支 | `language-spec.md` §6.5；`requirements.md` §7 |
 | `error` 接口 | 内建错误接口，包含 `code()` 与 `message()` | `language-spec.md` §10；`requirements.md` §10 |
 | 内存模型 | 全堆分配 + 引用计数；不自动处理循环引用 | `language-spec.md` §13；`requirements.md` §4 |
-| 纤程与线程池 | 纤程协作调度，工作线程数等于 CPU 核心数 | `language-spec.md` §14；`requirements.md` §9 |
+| goroutine 与 channel | 对齐 Go：`go` / `chan` / `select`，G-M-P 调度，`GOMAXPROCS`，启动时只有主线程 | `language-spec.md` §14；`requirements.md` §9 |
 | 内建容器与类型 | `string`、`vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown` 等 | `language-spec.md` §4；`requirements.md` §3 |
 | 直接执行与 REPL | `xmcpp file.xmcpp`、`xmcpp repl` | `requirements.md` §22 |
 

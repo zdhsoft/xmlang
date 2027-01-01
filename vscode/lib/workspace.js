@@ -39,18 +39,14 @@ function formatParams(params) {
   }).join(', ');
 }
 
-// async 函数表达式返回 Promise<T>
 function effectiveReturn(fd) {
-  const ret = fd.returnType || 'void';
-  if (fd.async) return `Promise<${ret}>`;
-  return ret;
+  return fd.returnType || 'void';
 }
 
 function funcSignature(fd) {
   const ret = effectiveReturn(fd);
   const parts = [];
   if (fd.static) parts.push('static');
-  if (fd.async) parts.push('async');
   const prefix = parts.length ? parts.join(' ') + ' ' : '';
   let name = fd.name;
   if (fd.typeParams && fd.typeParams.length) {
@@ -80,7 +76,6 @@ function buildFuncSymbol(fd, module, owner) {
     params: fd.params || [],
     variadic: (fd.params || []).some((p) => p.variadic),
     typeParams: fd.typeParams || [],
-    async: !!fd.async,
     static: !!fd.static,
     isCtor: !!fd.isCtor,
     isDtor: !!fd.isDtor,

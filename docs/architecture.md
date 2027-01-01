@@ -58,7 +58,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
   - 泛型与 `where` 约束
   - lambda、函数引用、成员函数引用
   - `try`/`catch`/`finally`/`throw`、`defer`
-  - `async`/`await`/`yield`
+  - `go` / `chan` / `select` / `make` / `close`
   - `switch`、范围 `for`、传统 `for`、`break`/`continue`/`out`
   - 解构 `auto [a, b]` / `auto {x, y}`、多返回值 `[T, error]`、初始化列表、展开 `...`
   - 字段 tag 与装饰器
@@ -75,7 +75,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - `IfStmt` / `WhileStmt` / `DoWhileStmt` / `ForStmt` / `RangeForStmt` / `SwitchStmt` / `BlockStmt` / `LabeledBlock`
 - `BreakStmt` / `ContinueStmt` / `OutStmt` / `ReturnStmt` / `DeferStmt`
 - `TryStmt` / `CatchClause` / `FinallyClause` / `ThrowStmt`
-- `AwaitExpr` / `YieldStmt` / `PromiseExpr`
+- `GoStmt` / `SendStmt` / `ReceiveExpr` / `SelectStmt` / `ChanType`
 - `DestructureDecl` / `MultiReturnType` / `MultiReturnExpr`
 - `RangeExpr` / `SpreadExpr` / `TemplateStringExpr`
 - `Tag` / `ReflectExpr`
@@ -106,7 +106,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - `init` 块在字段初始化之后、构造函数体之前执行
 - 多返回值与解构 arity 检查
 - `const` 不可修改检查；`#const` 不可重定义检查
-- 异步上下文检查：`await` 仅允许在 `async` 函数/`async` lambda/`main` 中
+- 并发检查：`go` 的操作数必须是调用；`<-` 只用于 channel；`select` 的 `case` 必须是发送或接收
 - 引用计数相关语义检查（可选早期简化）
 
 ### 7. Monomorphization
@@ -123,7 +123,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
   - 容器（`string`、`array`、`vector`、`map`、`set`、`optional`）
   - 函数调用、重载、虚派发；通过接口类型调用时按具体对象转到实现类方法
   - 控制流（`switch`、范围 `for`、`out`/`break`/`defer` 清理路径）
-  - 异常（landing pad / runtime 调用）与纤程挂起/恢复点
+  - 异常（landing pad / runtime 调用）与 goroutine 挂起/恢复点
   - 内建函数（`println`、`string(x)`、`reflect` 等）
   - 反射元数据（类型、字段、方法、枚举成员、装饰器、tag）
   - 生成对象布局与初始化/析构调用
@@ -139,8 +139,8 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 - 默认库实现位于 `langlib/`，全部用 xmcpp 编写；对照 Go 标准库源码转换而来
 - 系统对接分层对照 Go：`std` -> `internal/syscall` -> 平台运行时。第一版先实现 macOS（经 libSystem），Linux / Windows 保留同一接口
 - 异常运行时（throw/unwind/catch）
-- 纤程调度器与线程池（工作线程数 = CPU 逻辑核心数）
-- `Promise` 实现（resolve/reject/then/catch/all）
+- goroutine 调度器，完全对齐 Go：G-M-P、`GOMAXPROCS`、启动时只有主线程、工作线程按需创建、`sysmon`、netpoller、可增长栈与约 10 ms 抢占
+- channel 与 `select` 实现（`make` / send / receive / `close`）
 - 反射元数据访问辅助
 - 运行时与用到的标准库以静态方式链接进最终可执行文件；最终产物为单一独立可执行文件，不单独分发运行时库
 

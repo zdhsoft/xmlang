@@ -3,7 +3,7 @@ import std.error;
 
 [i32, error] divide(i32 a, i32 b) {
     if (b == 0) {
-        return [0, Error("div by zero")];
+        return [0, Error{"div by zero"}];
     }
     return [a / b, nil];
 }

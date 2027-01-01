@@ -38,7 +38,7 @@ void main() {
     println(fast_add(2, 3));
     println(get_user(7));
 
-    auto user = User("alice", 18);
+    auto user = User{"alice", 18};
     println(user.name);
 
     auto info = reflect(User);
@@ -46,7 +46,7 @@ void main() {
         println("serializable");
     }
 
-    auto cfg = Config();
+    auto cfg = Config{};
     println(cfg.host);
     println(cfg.port);
 }

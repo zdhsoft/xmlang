@@ -11,23 +11,29 @@
     "body": "export ${1:void} ${2:name}(${3}) {\n\t$0\n}",
     "description": "声明并导出函数"
   },
-  "CDN Async Function": {
-    "scope": "xmcpp",
-    "prefix": "fnasy",
-    "body": "async ${1:void} ${2:name}(${3}) {\n\t$0\n}",
-    "description": "声明异步函数"
-  },
   "CDN Main": {
     "scope": "xmcpp",
     "prefix": "main",
     "body": "void main() {\n\t$0\n}",
     "description": "程序入口 main 函数"
   },
-  "CDN Async Main": {
+  "CDN Go": {
     "scope": "xmcpp",
-    "prefix": "mainasy",
-    "body": "async void main() {\n\t$0\n}",
-    "description": "异步程序入口 main 函数"
+    "prefix": "go",
+    "body": "go ${1:fn}(${2});",
+    "description": "启动 goroutine"
+  },
+  "CDN Chan": {
+    "scope": "xmcpp",
+    "prefix": "chan",
+    "body": "auto ${1:ch} = make(chan<${2:i32}>);",
+    "description": "创建无缓冲 channel"
+  },
+  "CDN Select": {
+    "scope": "xmcpp",
+    "prefix": "select",
+    "body": "select {\n\tcase ${1:v} = <-${2:ch}:\n\t\t$0\n\tdefault:\n\t\tbreak;\n}",
+    "description": "select 等待 channel"
   },
   "CDN Struct": {
     "scope": "xmcpp",
