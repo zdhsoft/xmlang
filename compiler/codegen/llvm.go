@@ -455,8 +455,11 @@ func (g *gen) funcName(fn *checker.FuncInfo) string {
 	if n, ok := g.funcs[fn]; ok {
 		return n
 	}
-	// Forward/extern declarations map directly to runtime symbols.
-	if fn.Decl == nil || fn.Decl.Body == nil || fn.Decl.Extern {
+	// Free functions without a body map directly to runtime symbols/forward
+	// declarations. Receiver-bound members and operators must always be
+	// mangled so Clang never sees non-identifier LLVM symbols like
+	// `@operator+` or `@Class::method`.
+	if fn.Decl == nil || (fn.Decl.Body == nil && fn.Receiver == nil && fn.Operator == "") || fn.Decl.Extern {
 		name := fn.Name
 		if fn.Decl != nil && fn.Decl.Name != "" {
 			name = fn.Decl.Name
@@ -679,7 +682,7 @@ func (g *gen) emitGlobalInit() {
 	}
 	for _, td := range g.info.Classes {
 		for _, v := range td.StaticOrd {
-			if v.Decl != nil && v.Decl.Init != nil {
+			if v.Init != nil {
 				g.emitGlobalInitAssign(v)
 			}
 		}
@@ -691,12 +694,19 @@ func (g *gen) emitGlobalInit() {
 }
 
 func (g *gen) emitGlobalInitAssign(v *checker.VarInfo) {
+	init := v.Init
+	if v.Decl != nil && v.Decl.Init != nil {
+		init = v.Decl.Init
+	}
+	if init == nil {
+		return
+	}
 	t := v.Type
 	if t == nil {
 		t = types.Unknown
 	}
-	val, vt := g.expr(v.Decl.Init)
-	val = g.convert(val, vt, t, v.Decl.Init)
+	val, vt := g.expr(init)
+	val = g.convert(val, vt, t, init)
 	sym := g.globalSym(v)
 	lt := g.llType(t)
 	if lt == "void" {

@@ -105,10 +105,10 @@ func (p *Parser) parseStmt() ast.Stmt {
 		p.expect(lexer.TokSemicolon)
 		return &ast.YieldStmt{Base: ast.Base{Range: spanTo(t, t.Pos)}}
 	case lexer.TokConst:
-		if p.peek(1).Kind == lexer.TokLBracket && p.looksLikeDestructureFrom(1) {
+		if p.peek(1).Kind == lexer.TokLBracket && p.looksLikeDestructureFrom(p.pos+1) {
 			return p.parseDestructure(false)
 		}
-		if p.peek(1).Kind == lexer.TokLBrace && p.looksLikeObjectDestructureFrom(1) {
+		if p.peek(1).Kind == lexer.TokLBrace && p.looksLikeObjectDestructureFrom(p.pos+1) {
 			return p.parseDestructure(false)
 		}
 		vd := p.parseLocalVarDecl(decorators, true)

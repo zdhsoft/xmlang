@@ -796,15 +796,21 @@ func (g *gen) emitShortCircuit(x *ast.BinaryExpr) (string, *types.Type) {
 	if x.Op == "&&" {
 		lb := g.cond(x.L)
 		rhsL := c.label("and_rhs")
+		falseL := c.label("and_false")
 		endL := c.label("and_end")
-		c.emit(xm.StringCat("  br i1 ", lb, ", label %", rhsL, ", label %", endL))
+		c.emit(xm.StringCat("  br i1 ", lb, ", label %", rhsL, ", label %", falseL))
 		c.emit(xm.StringCat(rhsL, ":"))
 		c.terminated = false
 		rb := g.cond(x.R)
 		c.emit(xm.StringCat("  store i1 ", rb, ", ptr ", resSlot))
 		c.emit(xm.StringCat("  br label %", endL))
-		c.emit(xm.StringCat(endL, ":"))
+		c.terminated = true
+		c.emit(xm.StringCat(falseL, ":"))
+		c.terminated = false
 		c.emit(xm.StringCat("  store i1 false, ptr ", resSlot))
+		c.emit(xm.StringCat("  br label %", endL))
+		c.terminated = true
+		c.emit(xm.StringCat(endL, ":"))
 		c.terminated = false
 		r := c.temp()
 		c.emit(xm.StringCat("  ", r, " = load i1, ptr ", resSlot))
@@ -812,15 +818,21 @@ func (g *gen) emitShortCircuit(x *ast.BinaryExpr) (string, *types.Type) {
 	}
 	lb := g.cond(x.L)
 	rhsL := c.label("or_rhs")
+	trueL := c.label("or_true")
 	endL := c.label("or_end")
-	c.emit(xm.StringCat("  br i1 ", lb, ", label %", endL, ", label %", rhsL))
+	c.emit(xm.StringCat("  br i1 ", lb, ", label %", trueL, ", label %", rhsL))
 	c.emit(xm.StringCat(rhsL, ":"))
 	c.terminated = false
 	rb := g.cond(x.R)
 	c.emit(xm.StringCat("  store i1 ", rb, ", ptr ", resSlot))
 	c.emit(xm.StringCat("  br label %", endL))
-	c.emit(xm.StringCat(endL, ":"))
+	c.terminated = true
+	c.emit(xm.StringCat(trueL, ":"))
+	c.terminated = false
 	c.emit(xm.StringCat("  store i1 true, ptr ", resSlot))
+	c.emit(xm.StringCat("  br label %", endL))
+	c.terminated = true
+	c.emit(xm.StringCat(endL, ":"))
 	c.terminated = false
 	r := c.temp()
 	c.emit(xm.StringCat("  ", r, " = load i1, ptr ", resSlot))
@@ -2236,6 +2248,8 @@ func (g *gen) emitInitList(x *ast.InitListExpr, hint *types.Type) (string, *type
 		target = types.Vector(et)
 	}
 	switch target.Kind {
+	case types.KindTuple:
+		return g.emitTupleLiteral(x, target)
 	case types.KindVector, types.KindSet, types.KindArray:
 		return g.emitSeqLiteral(x, target)
 	case types.KindMap:
@@ -2260,6 +2274,36 @@ func (g *gen) emitInitList(x *ast.InitListExpr, hint *types.Type) (string, *type
 		et = g.typeOf(x.Elems[0].Value)
 	}
 	return g.emitSeqLiteral(x, types.Vector(et))
+}
+
+// emitTupleLiteral builds a multi-return tuple in the boxed-vector form used
+// by retStmt and destructureStmt: an xm_vec with elem_size 8 and elem_ref 1
+// holding an XmBox* per element.
+func (g *gen) emitTupleLiteral(x *ast.InitListExpr, target *types.Type) (string, *types.Type) {
+	c := g.curFn
+	vec := c.temp()
+	c.emit(xm.StringCat("  ", vec, " = call ptr @xm_vec_new(i64 8, i64 1)"))
+	for i, el := range x.Elems {
+		var et *types.Type
+		if i < len(target.TupleElems) {
+			et = target.TupleElems[i]
+		}
+		v, vt := g.expr(el.Value)
+		if et != nil && et.Kind != types.KindUnknown {
+			v = g.convert(v, vt, et, el.Value)
+			vt = et
+		}
+		box := g.boxValue(v, vt)
+		if isRefType(vt) {
+			g.dropRef(v)
+		}
+		slot := c.temp()
+		c.emit(xm.StringCat("  ", slot, " = alloca ptr"))
+		c.emit(xm.StringCat("  store ptr ", box, ", ptr ", slot))
+		c.emit(xm.StringCat("  call void @xm_vec_push(ptr ", vec, ", ptr ", slot, ")"))
+		g.dropRef(box)
+	}
+	return vec, target
 }
 
 func (g *gen) emitSeqLiteral(x *ast.InitListExpr, target *types.Type) (string, *types.Type) {
@@ -2518,6 +2562,8 @@ func (g *gen) emitStructLiteralHint(x *ast.InitListExpr, td *checker.TypeDef) (s
 	}
 	obj := c.temp()
 	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+	// Default field initializers run first; positional values overwrite them.
+	g.emitFieldDefaults(td, obj)
 	for i, el := range x.Elems {
 		if i >= len(td.AllFields) {
 			break
@@ -2929,6 +2975,7 @@ func (g *gen) emitMethodCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.
 		recvT = recvT.Elem
 	}
 	recvWasPtr := false
+	isThisRecv := ci.RecvExpr == nil && ci.RecvType != nil
 	if ci.RecvExpr != nil {
 		if rt := g.typeOf(ci.RecvExpr); rt != nil && rt.Kind == types.KindPointer {
 			recvWasPtr = true
@@ -2955,8 +3002,10 @@ func (g *gen) emitMethodCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.
 	if recv != "" {
 		args = append(args, recv)
 		argDrops = append(argDrops, recv)
-		if recvWasPtr {
-			// Pointer receivers are borrowed; never release the pointee.
+		if recvWasPtr || isThisRecv {
+			// Pointer receivers are borrowed; implicit `this` is loaded
+			// without retaining (thisObj), so it must never be released
+			// here or singleton instances get freed prematurely.
 			argDropTypes = append(argDropTypes, nil)
 		} else {
 			argDropTypes = append(argDropTypes, recvT)
@@ -3223,6 +3272,7 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 			// Struct call: positional fields.
 			obj := c.temp()
 			c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+			g.emitFieldDefaults(td, obj)
 			for i, a := range x.Args {
 				if i >= len(td.AllFields) {
 					break
@@ -3250,6 +3300,7 @@ func (g *gen) emitCtorCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Ty
 				// aggregate-like init
 				obj := c.temp()
 				c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+				g.emitFieldDefaults(td, obj)
 				for i, a := range x.Args {
 					if i >= len(td.AllFields) {
 						break
@@ -3288,6 +3339,7 @@ func (g *gen) emitCtorInvoke(x *ast.CallExpr, ctor *checker.FuncInfo, td *checke
 	// If ctor body is nil (implicit), run field initializers inline.
 	if ctor == nil || ctor.Decl == nil || ctor.Decl.Body == nil {
 		// Handle implicit ctor: initialize fields from ctor signature defaults if any.
+		g.emitFieldDefaults(td, obj)
 		return obj, td.Sem
 	}
 	// Braced construction `Type{...}` stores its arguments in x.Init.Elems.
@@ -3340,6 +3392,7 @@ func (g *gen) emitImplicitCtorCall(td *checker.TypeDef, x *ast.CallExpr, _ any, 
 	c := g.curFn
 	obj := c.temp()
 	c.emit(xm.StringCat("  ", obj, " = call ptr @xm_alloc(i64 ", xm.I(slotBytes(td)), ", ptr @", g.typeInfoSym(td), ")"))
+	g.emitFieldDefaults(td, obj)
 	return obj, td.Sem
 }
 
@@ -3519,12 +3572,12 @@ func (g *gen) emitAsCheck(recv string, rt *types.Type, target *types.Type, x *as
 	if rt != nil && rt.Kind == types.KindUnknown {
 		tid := runtimeTypeID(target)
 		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_as_i64(ptr ", recv, ", i64 ", xm.I(tid), ")"))
-		// Generalize: for ref targets use xm_box_as_ref.
 		if isRefType(target) {
 			c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_as_ref(ptr ", recv, ", i64 ", xm.I(tid), ")"))
 		} else if target != nil && target.Kind == types.KindF64 {
-			c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_as_f64(ptr ", recv, ", i64 15)"))
+			c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_as_f64(ptr ", recv, ", i64 ", xm.I(tid), ")"))
+		} else {
+			c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_as_i64(ptr ", recv, ", i64 ", xm.I(tid), ")"))
 		}
 		g.dropRef(recv)
 		return r, types.Optional(target)
@@ -4704,6 +4757,14 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		}
 		if len(x.Args) == 1 {
 			v, vt := g.expr(x.Args[0].Value)
+			if vt != nil && vt.Kind == types.KindUnknown {
+				un := g.unboxValue(v, target)
+				if isRefType(target) {
+					c.emit(xm.StringCat("  call void @xm_retain(ptr ", un, ")"))
+				}
+				g.dropRef(v)
+				return un, target
+			}
 			if isRefType(vt) && isRefType(target) {
 				// Downcast / upcast: runtime pointer unchanged.
 				return v, target

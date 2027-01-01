@@ -167,6 +167,21 @@ func (s *Session) Eval(input string) EvalOutcome {
 	hasTopDecl := len(f.Imports) > 0 || len(f.Decls) > 0
 	ambiguous := s.ambiguousDeclAsExpr(f) || s.declParseWorkaround(norm, f, list)
 	if len(list.Items) == 0 && hasTopDecl && !ambiguous {
+		if len(f.Imports) == 0 && len(f.Decls) > 1 {
+			if parts := splitDeclSources(norm, len(f.Decls)); len(parts) > 0 {
+				ok := true
+				for _, part := range parts {
+					out := s.Eval(part)
+					if out.Exit {
+						return out
+					}
+					if !out.OK {
+						ok = false
+					}
+				}
+				return EvalOutcome{OK: ok}
+			}
+		}
 		if len(f.Imports) == 0 && len(f.Decls) == 1 {
 			return EvalOutcome{OK: s.handleDecl(raw, f.Decls[0])}
 		}
@@ -179,6 +194,72 @@ func (s *Session) Eval(input string) EvalOutcome {
 	// Statements and expressions are parsed inside a probe function; explicit
 	// wrapping is used when a top-level declaration parse was ambiguous.
 	return s.evalStatement(trimmed, norm, ambiguous)
+}
+
+// splitDeclSources splits a source containing several top-level declarations
+// (e.g. `void f() {} void g() {}`) into individual declaration sources using
+// lexer token offsets, so each declaration can be committed (and later
+// replaced) independently.
+func splitDeclSources(src string, want int) []string {
+	if want <= 1 {
+		return nil
+	}
+	toks, _ := lexTokens(inputFileName, src)
+	var parts []string
+	start := -1
+	depth := 0
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		if t.Kind == lexer.TokEOF {
+			break
+		}
+		if start < 0 {
+			if t.Kind == lexer.TokSemicolon {
+				continue
+			}
+			start = t.Pos.Offset
+		}
+		switch t.Kind {
+		case lexer.TokLBrace, lexer.TokLParen, lexer.TokLBracket:
+			depth++
+		case lexer.TokRBrace, lexer.TokRParen, lexer.TokRBracket:
+			if depth > 0 {
+				depth--
+			}
+			if depth == 0 && t.Kind == lexer.TokRBrace {
+				end := t.Pos.Offset + 1
+				if i+1 < len(toks) && toks[i+1].Kind == lexer.TokSemicolon {
+					end = toks[i+1].Pos.Offset + 1
+					i++
+				}
+				if start >= 0 && start < end && end <= len(src) {
+					if part := strings.TrimSpace(src[start:end]); part != "" {
+						parts = append(parts, part)
+					}
+				}
+				start = -1
+			}
+		case lexer.TokSemicolon:
+			if depth == 0 && start >= 0 {
+				end := t.Pos.Offset + 1
+				if end <= len(src) {
+					if part := strings.TrimSpace(src[start:end]); part != "" {
+						parts = append(parts, part)
+					}
+				}
+				start = -1
+			}
+		}
+	}
+	if start >= 0 && start < len(src) {
+		if part := strings.TrimSpace(src[start:]); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) != want {
+		return nil
+	}
+	return parts
 }
 
 // splitTopLevelStatements splits src on semicolons that are not nested inside
@@ -233,10 +314,36 @@ func splitTopLevelStatements(src string) []string {
 			}
 		case ';':
 			if depth == 0 {
-				part := strings.TrimSpace(src[start : i+1])
-				if part != "" && part != ";" {
-					parts = append(parts, part)
+				// Do not split `if (cond) a; else b;`: a semicolon followed by
+				// `else` belongs to the same if/else statement.
+				j := i + 1
+				for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+					j++
 				}
+				if j+4 <= len(src) && src[j:j+4] == "else" && (j+4 == len(src) || !isIdentChar(src, j+4)) {
+					i++
+					continue
+				}
+				// Do not split `do stmt; while (cond);`: the semicolon after a
+				// non-block `do` body is followed by its `while` clause.
+				if segmentStartsDo(src[start:i]) &&
+					j+5 <= len(src) && src[j:j+5] == "while" && (j+5 == len(src) || !isIdentChar(src, j+5)) {
+					i++
+					continue
+				}
+				// If the segment so far ends with a conditional header such as
+				// `if (cond)` (or `for`/`while` without a body), don't split a
+				// following single branching statement such as `{ ... }`.
+				part := strings.TrimSpace(src[start:i])
+				if part == "" || part == ";" {
+					start = i + 1
+					i++
+					continue
+				}
+				// Do not split `if (cond) a; else b;` already handled above,
+				// but do not split `if (c) a; b;` into `if (c) a;` and `b;`
+				// when `if` has no block/else — actually splitting is OK in xmcpp.
+				parts = append(parts, part+";")
 				start = i + 1
 			}
 		}
@@ -246,6 +353,18 @@ func splitTopLevelStatements(src string) []string {
 		parts = append(parts, tail)
 	}
 	return parts
+}
+
+// segmentStartsDo reports whether the code segment begins with a `do` keyword.
+func segmentStartsDo(seg string) bool {
+	i := 0
+	for i < len(seg) && (seg[i] == ' ' || seg[i] == '\t' || seg[i] == '\n' || seg[i] == '\r') {
+		i++
+	}
+	if i+2 > len(seg) || seg[i:i+2] != "do" {
+		return false
+	}
+	return i+2 == len(seg) || !isIdentChar(seg, i+2)
 }
 
 // declParseWorkaround recognizes expression-shaped inputs that the top-level
@@ -344,7 +463,7 @@ func (s *Session) registerDeclMeta(d ast.Decl, chunkIdx int) {
 		sigKey, sig := funcSignature(v)
 		if sigKey != "" {
 			s.funcSigs[sigKey] = sig
-			if v.Receiver == "" && !v.IsCtor && !v.IsDtor && v.Operator == "" && chunkIdx >= 0 {
+			if !v.IsCtor && !v.IsDtor && chunkIdx >= 0 {
 				s.funcChunkIdx[sigKey] = chunkIdx
 			}
 		}
@@ -381,12 +500,13 @@ func funcSignature(fd *ast.FuncDecl) (string, string) {
 		return "", ""
 	}
 	sig := formatFuncDecl(fd)
-	if fd.Receiver != "" {
-		return fd.Receiver + "::" + sig, sig
-	}
 	key := funcKey(fd)
 	if key == "" {
-		key = fd.Name
+		if fd.Receiver != "" {
+			key = fd.Receiver + "::" + sig
+		} else {
+			key = fd.Name
+		}
 	}
 	return key, sig
 }
@@ -410,11 +530,9 @@ func (s *Session) handleDecl(norm string, d ast.Decl) bool {
 			return false
 		}
 	case *ast.FuncDecl:
-		if v.Receiver == "" && v.Operator == "" {
-			if key := funcKey(v); key != "" {
-				if idx, ok := s.funcChunkIdx[key]; ok {
-					replacedIdx = idx
-				}
+		if key := funcKey(v); key != "" {
+			if idx, ok := s.funcChunkIdx[key]; ok {
+				replacedIdx = idx
 			}
 		}
 	case *ast.ClassDecl:

@@ -653,7 +653,7 @@ func (c *Checker) resolveModuleTypes(mi *ModuleInfo) {
 				}
 				for _, sf := range x.StaticFields {
 					ft := c.resolveTypeRefGeneric(mi, sf.Type, td.TypeParams)
-					vi := &VarInfo{Name: sf.Name, Type: ft, Const: sf.Const, Global: true, Mod: mi, Static: true}
+					vi := &VarInfo{Name: sf.Name, Type: ft, Init: sf.Init, Const: sf.Const, Global: true, Mod: mi, Static: true}
 					td.StaticFields[sf.Name] = vi
 					td.StaticOrd = append(td.StaticOrd, vi)
 					c.Info.StaticVars[sf] = vi
@@ -677,7 +677,7 @@ func (c *Checker) resolveModuleTypes(mi *ModuleInfo) {
 			}
 			for _, sf := range x.StaticFields {
 				ft := c.resolveTypeRefIn(mi, sf.Type)
-				vi := &VarInfo{Name: sf.Name, Type: ft, Const: sf.Const, Global: true, Mod: mi, Static: true}
+				vi := &VarInfo{Name: sf.Name, Type: ft, Init: sf.Init, Const: sf.Const, Global: true, Mod: mi, Static: true}
 				td.StaticFields[sf.Name] = vi
 				td.StaticOrd = append(td.StaticOrd, vi)
 				c.Info.StaticVars[sf] = vi

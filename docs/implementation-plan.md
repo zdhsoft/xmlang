@@ -127,12 +127,26 @@ void main() {
 - [ ] 8. 反射、装饰器、字段 tag 与 `std.json`：tag/装饰器已解析保存，运行时反射与 `std.json` 未实现
 - [ ] 9. 并发运行时（线程池 + 纤程 + `Promise`/`async`/`await`/`yield`）：当前 `Promise` 为同步执行模型占位实现
 - [ ] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：已有 `std.io`、`std.console`、`std.env`、`std.error` 及 `langlib/internal/*`；`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 待实现
-- [ ] 11. REPL（命令已占位，当前输出 `repl is not implemented yet`）
+- [x] 11. REPL（`xmcpp repl` 或 TTY 下直接运行 `xmcpp`）：交互式读取-求值-打印、表达式自动打印（字符串带引号转义、枚举按成员名）、多行续行 `NeedsMore`、状态持久化与静音重放、声明/函数/类外成员/运算符重载重定义、单行多声明拆分、容器与解构状态保持、`unknown` 动态检查、`lambda` 闭包、模块导入去重、错误恢复与 `.help`/`.exit`/`.quit`/`.clear`/`.vars`/`.funcs`/`.src` 元命令；测试见 `compiler/repl/repl_test.go`
 - [ ] 12. 工具链完善：`--emit-llvm`、`--feature`、`-D`、`--warnings-as-errors`、`run`/`build`/`check` 已可用；`xmcpp.toml` 待实现
 
 ### 审核与修复记录
 
+- **REPL 会话与重放**：
+  - 修复多轮重放时已提交语句和全局初始化重复打印输出：在 `runtime.c` 增加 `xm_repl_muted` 静音开关与 `xm_repl_mute_guard()`（全局初始化守卫），对输出函数与 `runtime_write` 统一短路；`eval.go` 在 `buildSynthetic` 中插入 guard 全局变量并在 `main` 中先 `xm_repl_set_mute(1)` 重放语句、再 `xm_repl_set_mute(0)` 执行当前轮。
+  - 修复 `const [a, b] = [3, 4]` / `const {x, y} = Point{1, 2}` 解构声明解析失败：`parser/stmt.go` 的 `looksLikeDestructureFrom` 与 `looksLikeObjectDestructureFrom` 传入 `p.pos+1`（原为常量 `1`）；`repl/classify.go` 对 `const [`/`const {` 走 probe 求值。
+  - 修复解构声明的变量无法在后续回合访问：`eval.go` 将解构变量提升为全局声明并在 main 中改写为解构赋值，`rewriteDestructureAssign` 处理 `auto/const`、位置与对象解构。
+  - 修复类外成员方法/运算符重载重定义报 `redefinition of "Class::method"`：`funcKey` 纳入 `Receiver::Member(params...)` 与 `operator<op>`；`handleDecl`/`registerDeclMeta` 允许替换类外成员 chunk。
+  - 修复同一行多声明（如 `i32 f() {} i32 g() {}`）重定义其一时丢失兄弟声明：新增 `splitDeclSources` 按词法偏移拆分并逐个提交。
+  - 修复 `unknown.as<T>()` 在 codegen 中重复定义 SSA 临时寄存器导致 clang 报 `multiple definition of local value`：`emitAsCheck` 改为互斥分支。
+  - 修复连续 `print()` 输出报 `uncaught exception: write failed`（隐式 `this` 被当作临时对象释放导致单例 `stdout_stream` 悬挂）：`emitMethodCall` 对隐式 `this` 不加入释放列表。
+  - 修复前向声明的成员函数/运算符在 IR 中生成非法符号（如 `@operator+`）：`funcName` 始终对接收者方法/运算符做名称修饰。
+  - 修复类静态字段初始化表达式未被求值（`C::total` 恒为 0）：`VarInfo` 增加 `Init ast.Expr` 保存静态字段初始化器并在 `emitGlobalInitAssign` 求值。
+  - 修复未初始化的定长数组 `array<i32, 3> a;` 运行报 `nil array`：`defaultContainer` 增加 `KindArray` 默认分配。
+  - 修复类默认字段初始化（`i32 x = 3;`）在无显式构造函数或隐式构造函数路径下不生效：抽取 `emitFieldDefaults` 并在 `emitCtorPrologue`、`emitImplicitCtorCall`、`emitCtorInvoke`、结构体/类聚合字面量路径统一调用。
+  - 修复全局变量与块内同名局部变量遮蔽错误（`i32 x = 1; { auto x = 2; }` 后全局 `x` 被污染）：`lookupVar` 仅使用与 `VarInfo` 精确绑定的 slot，禁止对全局/静态/已声明变量回落按名匹配；`ensureDestSlot` 使用 `lookupSlot`。
 - **控制流**：修复循环体 `{}` 拦截 `break` 导致死循环、`if/else` 与分支块截获块级 `break`/`out`、`switch` 分支 `break` 未被 checker 放行的问题；`break` 仅跳最近可跳出结构，`out` 退出最近 `{}` 块（循环体中仅结束本次迭代）。
+- **逻辑运算**：修复 `&&`/`||` 短路求值在汇合块无条件覆盖结果（`true && true` 错算为 `false`、`false || false` 错算为 `true`）：`emitShortCircuit` 拆出 `and_false`/`or_true` 分支并正确标记 `terminated` 后再汇合加载结果。
 - **容器**：修复 `map[k] = v` 对新键解引用空指针崩溃、`for (auto e : map)` 缺少 `{key,value}` 条目结构、`set` 元素槽宽（8 字节）与运行时 `key_cmp` 不一致导致去重/`contains` 失效。
 - **语义/类型**：修复默认构造的 `vector`/`map`/`set` 被设为 null、显式 `unknown` 被初始值类型覆盖、`if (auto x = opt)` 条件变量槽类型错误、缺失 `xm_box_as_*` 声明、`as` 不能作为成员方法名。
 - **类外成员实现**：解析与检查支持 `Class::member` 形式（含构造/析构/运算符重载），统一绑定到类内声明参与方法检查与代码生成；修复析构函数类型描述符符号缺少 `@` 的问题。

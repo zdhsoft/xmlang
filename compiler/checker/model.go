@@ -53,6 +53,7 @@ type VarInfo struct {
 	Name         string
 	Type         *types.Type
 	Decl         *ast.VarDecl
+	Init         ast.Expr // initializer for static class fields (no VarDecl)
 	Const        bool
 	Global       bool
 	Param        bool

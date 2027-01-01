@@ -248,22 +248,7 @@ func (g *gen) emitCtorPrologue(fn *checker.FuncInfo, c *fnCtx) {
 	obj := c.temp()
 	c.emit(xm.StringCat("  ", obj, " = load ptr, ptr ", c.this))
 	// Field initializers from the class declaration.
-	for _, f := range td.AllFields {
-		if f.Decl != nil && f.Decl.Init != nil {
-			val, vt := g.expr(f.Decl.Init)
-			val = g.convert(val, vt, f.Type, f.Decl.Init)
-			off := g.fieldOffset(td, f)
-			fp := c.temp()
-			c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
-			if isRefType(f.Type) {
-				c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
-			}
-			c.emit(xm.StringCat("  store ", g.llFieldType(f.Type), " ", val, ", ptr ", fp))
-			if isRefType(f.Type) {
-				c.emit(xm.StringCat("  call void @xm_release(ptr ", val, ")"))
-			}
-		}
-	}
+	g.emitFieldDefaults(td, obj)
 	// Explicit constructor initializer list.
 	for _, ci := range g.info.CtorInits[fn.Decl] {
 		if ci.Base != nil {
@@ -285,6 +270,30 @@ func (g *gen) emitCtorPrologue(fn *checker.FuncInfo, c *fnCtx) {
 		}
 		c.emit(xm.StringCat("  store ", g.llFieldType(ci.Field.Type), " ", val, ", ptr ", fp))
 		if isRefType(ci.Field.Type) {
+			c.emit(xm.StringCat("  call void @xm_release(ptr ", val, ")"))
+		}
+	}
+}
+
+// emitFieldDefaults runs default field initializers (`i32 x = 3;`) for an
+// allocated object. Explicit constructor initializer-list entries or positional
+// literal arguments run afterwards and override these defaults.
+func (g *gen) emitFieldDefaults(td *checker.TypeDef, obj string) {
+	c := g.curFn
+	for _, f := range td.AllFields {
+		if f.Decl == nil || f.Decl.Init == nil {
+			continue
+		}
+		val, vt := g.expr(f.Decl.Init)
+		val = g.convert(val, vt, f.Type, f.Decl.Init)
+		off := g.fieldOffset(td, f)
+		fp := c.temp()
+		c.emit(xm.StringCat("  ", fp, " = getelementptr inbounds i8, ptr ", obj, ", i64 ", xm.I(off)))
+		if isRefType(f.Type) {
+			c.emit(xm.StringCat("  call void @xm_retain(ptr ", val, ")"))
+		}
+		c.emit(xm.StringCat("  store ", g.llFieldType(f.Type), " ", val, ", ptr ", fp))
+		if isRefType(f.Type) {
 			c.emit(xm.StringCat("  call void @xm_release(ptr ", val, ")"))
 		}
 	}
@@ -711,6 +720,15 @@ func (g *gen) defaultContainer(t *types.Type) (string, bool) {
 		s := c.temp()
 		c.emit(xm.StringCat("  ", s, " = call ptr @xm_set_new(i64 ", xm.I(keySlotSize(elem)), ", i64 ", xm.I(boolInt(isRefType(elem))), ", i64 ", xm.I(g.keyKind(elem)), ")"))
 		return s, true
+	case types.KindArray:
+		n := int64(t.ArrayLen)
+		elem := t.Elem
+		if elem == nil {
+			elem = types.Unknown
+		}
+		a := c.temp()
+		c.emit(xm.StringCat("  ", a, " = call ptr @xm_array_new(i64 ", xm.I(n), ", i64 ", xm.I(elemSizeOf(elem)), ", i64 ", xm.I(boolInt(isRefType(elem))), ")"))
+		return a, true
 	}
 	return "", false
 }
@@ -728,6 +746,9 @@ func (g *gen) lookupVar(vi *checker.VarInfo) *slot {
 		return nil
 	}
 	c := g.curFn
+	// Only a slot bound to this exact VarInfo counts; name fallbacks can match
+	// a same-named local from an outer block or a global variable and ignore
+	// lexical scoping.
 	if s := c.locals[vi]; s != nil {
 		return s
 	}
@@ -735,6 +756,11 @@ func (g *gen) lookupVar(vi *checker.VarInfo) *slot {
 		if c.this != "" {
 			return &slot{ptr: c.this, t: vi.Type}
 		}
+		return nil
+	}
+	// Synthetic/captured params bound only by name when VarInfo identity isn't
+	// available in checker maps (e.g. receiver `this` or unmatched decls).
+	if vi.Global || vi.Static || vi.Decl != nil {
 		return nil
 	}
 	if s := c.names[vi.Name]; s != nil {
@@ -1718,6 +1744,9 @@ func (g *gen) destructureStmt(s *ast.DestructureStmt) {
 			box := c.temp()
 			c.emit(xm.StringCat("  ", box, " = load ptr, ptr ", p))
 			un := g.unboxValue(box, vi.Type)
+			if isRefType(vi.Type) {
+				c.emit(xm.StringCat("  call void @xm_retain(ptr ", un, ")"))
+			}
 			lt := g.llType(vi.Type)
 			c.emit(xm.StringCat("  store ", lt, " ", un, ", ptr ", sl.ptr))
 		} else if vt != nil && (vt.Kind == types.KindVector || vt.Kind == types.KindArray) {
@@ -1749,7 +1778,7 @@ func (g *gen) ensureDestSlot(vi *checker.VarInfo) *slot {
 	if sl := c.locals[vi]; sl != nil {
 		return sl
 	}
-	if sl := c.names[vi.Name]; sl != nil {
+	if sl := g.lookupSlot(vi.Name); sl != nil {
 		c.locals[vi] = sl
 		return sl
 	}

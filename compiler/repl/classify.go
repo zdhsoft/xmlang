@@ -148,9 +148,17 @@ func looksLikeDeclStart(src string) bool {
 			return false
 		}
 		return true
+	case lexer.TokConst:
+		// `const [a, b] = ...` / `const {x, y} = ...` are destructuring
+		// statements evaluated inside a probe body; only a plain typed const
+		// declaration (e.g. `const i32 x = 1;`) is a top-level declaration.
+		if i+1 < len(toks) && (toks[i+1].Kind == lexer.TokLBracket || toks[i+1].Kind == lexer.TokLBrace) {
+			return false
+		}
+		return true
 	case lexer.TokClass, lexer.TokStruct, lexer.TokInterface, lexer.TokEnum,
 		lexer.TokType, lexer.TokImport, lexer.TokModule, lexer.TokExtern,
-		lexer.TokConst, lexer.TokVoid:
+		lexer.TokVoid:
 		return true
 	case lexer.TokIdent:
 		// `Foo bar(...)` / `Foo bar;` style declarations. Expressions such as
@@ -249,12 +257,23 @@ func formatFuncDecl(fd *ast.FuncDecl) string {
 }
 
 // funcKey identifies a function signature for replacement in the REPL.
+// It covers free functions, out-of-class member definitions and operators so
+// re-submitting an implementation replaces only that definition.
 func funcKey(fd *ast.FuncDecl) string {
-	if fd == nil || fd.Receiver != "" || fd.IsCtor || fd.IsDtor || fd.Operator != "" {
+	if fd == nil || fd.IsCtor || fd.IsDtor {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(fd.Name)
+	if fd.Receiver != "" {
+		b.WriteString(fd.Receiver)
+		b.WriteString("::")
+	}
+	if fd.Operator != "" {
+		b.WriteString("operator")
+		b.WriteString(fd.Operator)
+	} else {
+		b.WriteString(fd.Name)
+	}
 	for _, p := range fd.Params {
 		b.WriteString("|")
 		if p.Variadic {
