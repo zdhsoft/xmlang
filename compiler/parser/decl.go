@@ -94,6 +94,10 @@ func (p *Parser) parseModulePath() string {
 	return strings.Join(parts, ".")
 }
 
+func isDecoratorWord(k lexer.Kind) bool {
+	return k == lexer.TokIdent || (k >= lexer.TokModule && k <= lexer.TokInit)
+}
+
 func isPathWord(k lexer.Kind) bool {
 	return lexer.IsTypeKeyword(k) || k == lexer.TokNil || k == lexer.TokTrue || k == lexer.TokFalse || k == lexer.TokErrorType
 }
@@ -181,7 +185,7 @@ func (p *Parser) parseDecorators() []ast.Decorator {
 		start := p.tok()
 		p.pos++
 		nameTok := p.tok()
-		if nameTok.Kind != lexer.TokIdent && !isPathWord(nameTok.Kind) {
+		if nameTok.Kind != lexer.TokIdent && !isPathWord(nameTok.Kind) && !isDecoratorWord(nameTok.Kind) {
 			p.errorf(nameTok.Pos.Line, nameTok.Pos.Col, "expected decorator name after '@'")
 			break
 		}

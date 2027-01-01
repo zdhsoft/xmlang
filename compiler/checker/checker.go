@@ -865,6 +865,15 @@ func (c *Checker) resolveFuncSig(mi *ModuleInfo, td *TypeDef, d *ast.FuncDecl, t
 	} else {
 		fi.Result = types.Void
 	}
+	// An async function's declared return type is the Promise's element type;
+	// callers receive Promise<T> and await yields T.
+	if d.Async && fi.Result != nil && fi.Result.Kind != types.KindPromise {
+		if fi.Result.Kind == types.KindVoid {
+			fi.Result = types.Promise(types.Void)
+		} else {
+			fi.Result = types.Promise(fi.Result)
+		}
+	}
 }
 
 func (c *Checker) fillEnumMembers(mi *ModuleInfo, td *TypeDef, d *ast.EnumDecl) {

@@ -352,6 +352,16 @@ func (c *Checker) checkRangeFor(s *ast.RangeForStmt) {
 		ri.Elem = it
 		ri.Enum = c.typeDefOf(it)
 		elemT = it
+	case types.KindType:
+		if td := c.typeDefOf(it.Elem); td != nil && td.Kind == "enum" && td.Sem != nil {
+			ri.Kind = "enum"
+			ri.Elem = td.Sem
+			ri.Enum = td
+			elemT = td.Sem
+		} else {
+			c.diagAt(s.Iterable, "cannot iterate over a value of type %s", it.String())
+			elemT = types.Unknown
+		}
 	case types.KindUnknown:
 		ri.Kind = "unknown"
 		ri.Elem = types.Unknown

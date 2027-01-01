@@ -42,6 +42,7 @@ type gen struct {
 	globalDefs   []string
 	globalLoc    map[*checker.VarInfo]string
 	globalSet    map[string]bool
+	thunks       map[string]bool
 
 	fDecls   []string
 	fDeclSet map[string]bool
@@ -84,6 +85,7 @@ func Emit(info *checker.Info, list *diag.List) string {
 		stringMap: map[string]string{},
 		globalLoc: map[*checker.VarInfo]string{},
 		globalSet: map[string]bool{},
+		thunks:    map[string]bool{},
 		fDeclSet:  map[string]bool{},
 		argTypes:  map[*checker.FuncInfo][]string{},
 		lambdaFn:  map[*ast.LambdaExpr]string{},

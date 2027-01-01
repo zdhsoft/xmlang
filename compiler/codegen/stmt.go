@@ -976,7 +976,10 @@ func (g *gen) declLocalVarOpt(d *ast.VarDecl, deferOpt bool) {
 	c := g.curFn
 	vi := g.info.Vars[d]
 	var t *types.Type
-	if vi != nil && vi.Type != nil && vi.Type.Kind != types.KindUnknown {
+	if d.Type != nil && vi != nil && vi.Type != nil {
+		// Explicitly declared type: keep it (including explicit `unknown`).
+		t = g.subst(vi.Type)
+	} else if vi != nil && vi.Type != nil && vi.Type.Kind != types.KindUnknown {
 		t = g.subst(vi.Type)
 	} else if ti := g.typeOf(d.Init); ti != nil && ti.Kind != types.KindUnknown {
 		t = ti
@@ -1114,12 +1117,6 @@ func (g *gen) cond(e ast.Expr) string {
 			return val
 		}
 	}
-	if isRefType(vt) || vt.Kind == types.KindNil {
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = icmp ne ptr ", val, ", null"))
-		g.dropRef(val)
-		return r
-	}
 	if vt.Kind == types.KindOptional {
 		r := c.temp()
 		c.emit(xm.StringCat("  ", r, " = call i64 @xm_opt_has(ptr ", val, ")"))
@@ -1127,6 +1124,12 @@ func (g *gen) cond(e ast.Expr) string {
 		b := c.temp()
 		c.emit(xm.StringCat("  ", b, " = icmp ne i64 ", r, ", 0"))
 		return b
+	}
+	if isRefType(vt) || vt.Kind == types.KindNil {
+		r := c.temp()
+		c.emit(xm.StringCat("  ", r, " = icmp ne ptr ", val, ", null"))
+		g.dropRef(val)
+		return r
 	}
 	if vt.Kind == types.KindUnknown {
 		r := c.temp()

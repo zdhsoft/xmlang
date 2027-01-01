@@ -1392,9 +1392,10 @@ double xm_box_get_f64(void *p, int64_t type_id) {
 }
 
 void *xm_box_get_ref(void *p, int64_t type_id) {
-    if (!p) xm_fatal("unknown value is nil");
+    if (!p) return NULL;
     XmBox *b = (XmBox *)p;
-    if (b->type_id != type_id) xm_fatal("unknown type mismatch");
+    if (b->type_id == XM_TYPE_NIL) return NULL;
+    if (b->type_id != type_id && type_id != XM_TYPE_UNKNOWN) xm_fatal("unknown type mismatch");
     return b->obj;
 }
 

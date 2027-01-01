@@ -584,8 +584,8 @@ func (c *Checker) checkUnary(e *ast.UnaryExpr) *types.Type {
 			}
 		}
 		if me, ok := e.X.(*ast.MemberExpr); ok {
-			if fi := c.resolveQualifiedMethod(e.X, me); fi != nil {
-				t := types.Pointer(types.FuncType(methodTypes(fi), fi.Result))
+			if fi := c.resolveQualifiedMethod(me.X, me); fi != nil {
+				t := types.FuncType(methodTypes(fi), fi.Result)
 				c.Info.FuncRefs[e] = &FuncRefInfo{Func: fi, Member: true, Recv: me.X, Type: t}
 				c.Info.Types[e] = t
 				return t
@@ -1358,6 +1358,17 @@ func (c *Checker) checkCall(e *ast.CallExpr) *types.Type {
 	}
 	// Fall back to checking callee expression as a value.
 	ft := c.checkExpr(e.Fun, false)
+	if mr, ok := e.Fun.(*ast.MemberRefExpr); ok {
+		// `(obj.*ref)(args)`: preserve the referenced function type for lowers.
+		c.checkExpr(mr.Ref, false)
+		refT := c.Info.Types[mr.Ref]
+		if refT != nil && refT.Kind == types.KindPointer && refT.Elem != nil {
+			refT = refT.Elem
+		}
+		if refT != nil && refT.Kind == types.KindFunc {
+			ft = refT
+		}
+	}
 	return c.checkCallValue(e, ft)
 }
 
@@ -1971,6 +1982,20 @@ func (c *Checker) checkFuncCall(e *ast.CallExpr, fs []*FuncInfo, name string) *t
 		c.Info.Calls[e] = &CallInfo{Kind: CallUnknown, Type: types.Unknown}
 		return types.Unknown
 	}
+	if fi != nil && fi.Decl != nil && len(fi.Decl.TypeParams) > 0 {
+		// Implicit generic call: `max(3.5, 2.5)` infers T from the arguments.
+		if cf, typeArgs := c.concretizeGeneric(fi, nil, argTypes, e, name); cf != nil {
+			fi = cf
+			c.checkArgsWithTypes(e, fi, argTypes)
+			res := fi.Result
+			if res == nil {
+				res = types.Void
+			}
+			c.Info.Calls[e] = &CallInfo{Kind: CallFree, Func: fi, Args: argTypes, TypeArgs: typeArgs, Type: res, Variadic: fi.Variadic}
+			c.Info.Types[e] = res
+			return res
+		}
+	}
 	c.checkArgsWithTypes(e, fi, argTypes)
 	res := fi.Result
 	if res == nil {
@@ -1978,6 +2003,87 @@ func (c *Checker) checkFuncCall(e *ast.CallExpr, fs []*FuncInfo, name string) *t
 	}
 	c.Info.Calls[e] = &CallInfo{Kind: CallFree, Func: fi, Args: argTypes, Type: res, Variadic: fi.Variadic}
 	return res
+}
+
+// concretizeGeneric infers/validates type arguments for a generic function
+// call, substitutes parameter/result types, checks constraints and returns the
+// concrete FuncInfo clone plus the resolved type arguments.
+func (c *Checker) concretizeGeneric(fi *FuncInfo, typeArgs []*types.Type, argTypes []*types.Type, e *ast.CallExpr, name string) (*FuncInfo, []*types.Type) {
+	if fi == nil || fi.Decl == nil || len(fi.Decl.TypeParams) == 0 {
+		return fi, typeArgs
+	}
+	if len(typeArgs) == 0 {
+		subst := map[string]*types.Type{}
+		var collect func(p *types.Type, a *types.Type)
+		collect = func(p *types.Type, a *types.Type) {
+			if p == nil || a == nil || a.Kind == types.KindUnknown {
+				return
+			}
+			if p.Kind == types.KindUnknown && strings.HasPrefix(p.Name, "#") {
+				tn := strings.TrimPrefix(p.Name, "#")
+				if _, ok := subst[tn]; !ok {
+					subst[tn] = a
+				}
+				return
+			}
+			// Walk matching composite shapes: vector<T>, optional<T>, Promise<T>, map<K,V>.
+			switch p.Kind {
+			case types.KindVector, types.KindArray, types.KindSet, types.KindOptional, types.KindPromise:
+				if a.Elem != nil {
+					collect(p.Elem, a.Elem)
+				}
+			case types.KindMap:
+				if a.Key != nil {
+					collect(p.Key, a.Key)
+				}
+				if a.Val != nil {
+					collect(p.Val, a.Val)
+				}
+			}
+		}
+		for i, p := range fi.Params {
+			if i >= len(argTypes) {
+				break
+			}
+			collect(p.Type, argTypes[i])
+		}
+		for _, tp := range fi.Decl.TypeParams {
+			if at, ok := subst[tp.Name]; ok {
+				typeArgs = append(typeArgs, at)
+			} else {
+				typeArgs = append(typeArgs, types.Unknown)
+			}
+		}
+	}
+	if len(typeArgs) != len(fi.Decl.TypeParams) {
+		c.diagAt(e, "generic function %q expects %d type arguments, got %d", name, len(fi.Decl.TypeParams), len(typeArgs))
+	}
+	subst := map[string]*types.Type{}
+	for i, tp := range fi.Decl.TypeParams {
+		if i < len(typeArgs) {
+			subst[tp.Name] = typeArgs[i]
+		}
+	}
+	concrete := *fi
+	concrete.Params = make([]ParamInfo, len(fi.Params))
+	for i, p := range fi.Params {
+		concrete.Params[i] = p
+		concrete.Params[i].Type = substituteTypeVars(p.Type, subst)
+		concrete.Params[i].ElemType = substituteTypeVars(p.ElemType, subst)
+	}
+	concrete.Result = substituteTypeVars(fi.Result, subst)
+	concrete.GenericOrigin = fi
+	concrete.TypeArgs = typeArgs
+	// Constraint validation (inline bounds + where clause).
+	tps := make([]ast.TypeParam, len(fi.Decl.TypeParams))
+	for i, tp := range fi.Decl.TypeParams {
+		tps[i] = tp
+		if len(fi.Decl.Where[tp.Name]) > 0 {
+			tps[i].Constraints = append(append([]string{}, tp.Constraints...), fi.Decl.Where[tp.Name]...)
+		}
+	}
+	c.checkTypeConstraints(tps, typeArgs, e)
+	return &concrete, typeArgs
 }
 
 func joinTypes(ts []*types.Type) string {
@@ -2504,7 +2610,7 @@ func (c *Checker) checkCallValue(e *ast.CallExpr, ft *types.Type) *types.Type {
 	if res == nil {
 		res = types.Void
 	}
-	c.Info.Calls[e] = &CallInfo{Kind: CallFuncValue, Args: argTypes, Type: res}
+	c.Info.Calls[e] = &CallInfo{Kind: CallFuncValue, Args: argTypes, Type: res, FuncType: ft}
 	c.Info.Types[e] = res
 	return res
 }
@@ -3337,9 +3443,29 @@ func (c *Checker) pickCtor(td *TypeDef, argTypes []*types.Type) *FuncInfo {
 }
 
 func (c *Checker) checkMemberRef(e *ast.MemberRefExpr) *types.Type {
-	c.checkExpr(e.X, false)
-	c.checkExpr(e.Ref, false)
-	return types.Unknown
+	xt := c.checkExpr(e.X, false)
+	rt := c.checkExpr(e.Ref, false)
+	// `(obj.*ref)(args)` is the invocation form of a member function pointer.
+	// The parser wraps this MemberRefExpr as the callee of a CallExpr; in both
+	// cases the callable signature is the referenced function type.
+	if rt != nil && rt.Kind == types.KindPointer && rt.Elem != nil && rt.Elem.Kind == types.KindFunc {
+		c.Info.Types[e] = rt.Elem
+		return rt.Elem
+	}
+	if rt != nil && rt.Kind == types.KindFunc {
+		c.Info.Types[e] = rt
+		return rt
+	}
+	t := types.Unknown
+	if xt != nil && xt.Kind != types.KindUnknown && rt != nil && rt.Kind != types.KindUnknown {
+		// Member function references may be stored as boxed unknown/pointer
+		// depending on inference; keep the callable shape if available.
+	}
+	if rt != nil && rt.Kind == types.KindUnknown {
+		t = types.Unknown
+	}
+	c.Info.Types[e] = t
+	return t
 }
 
 var _ = xm.Trim

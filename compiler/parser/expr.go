@@ -499,6 +499,21 @@ func (p *Parser) parseTypeExpr() ast.Expr {
 	return te
 }
 
+func isConstLikeName(lit string) bool {
+	hasUnderscore := false
+	for i := 0; i < len(lit); i++ {
+		ch := lit[i]
+		if ch == '_' {
+			hasUnderscore = true
+			continue
+		}
+		if ch >= 'a' && ch <= 'z' {
+			return false
+		}
+	}
+	return hasUnderscore
+}
+
 func (p *Parser) looksLikeReflectType() bool {
 	// A type is a built-in type keyword, a single identifier followed by ')'
 	// or '<...>' ')', or a qualified name such as `std.Foo`. A lowercase
@@ -508,9 +523,17 @@ func (p *Parser) looksLikeReflectType() bool {
 	if p.at(lexer.TokIdent) {
 		next := p.peek(1).Kind
 		if next == lexer.TokRParen {
-			// Uppercase initial => type name; lowercase => value expression.
+			// Uppercase initial that is not a CONST_CASE name (all-caps with
+			// underscores) or a known constant declared in this file is treated
+			// as a type reference. All-caps names such as MAX_SIZE are values.
 			lit := p.tok().Lit
-			return len(lit) > 0 && lit[0] >= 'A' && lit[0] <= 'Z'
+			if len(lit) == 0 || lit[0] < 'A' || lit[0] > 'Z' {
+				return false
+			}
+			if isConstLikeName(lit) {
+				return false
+			}
+			return true
 		}
 		if next == lexer.TokLt {
 			return true

@@ -237,6 +237,7 @@ type CallInfo struct {
 	SpreadArg     int
 	Args          []*types.Type
 	TypeArgs      []*types.Type
+	FuncType      *types.Type
 	IsCtor        bool
 	IsConversion  bool
 	IsStructLit   bool

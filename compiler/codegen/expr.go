@@ -546,13 +546,22 @@ func (g *gen) emitUnary(x *ast.UnaryExpr) (string, *types.Type) {
 		return r, vt
 	case "&":
 		if ref := g.info.FuncRefs[x]; ref != nil {
-			if ref.Member && ref.Recv != nil {
-				recv, rt := g.expr(ref.Recv)
-				cl := g.makeClosure(ref.Func, true, recv, rt)
-				g.dropTmp(recv, rt)
-				return cl, g.typeOf(x)
+			if ref.Member && ref.Func != nil {
+				// `&Class::method` is an unbound member function reference:
+				// wrap the method thunk in a closure with a null env; the
+				// receiver is bound later at the `obj.*ref` call site.
+				thunk := g.methodThunk(ref.Func)
+				r := c.temp()
+				c.emit(xm.StringCat("  ", r, " = call ptr @xm_closure_new(ptr @", thunk, ", ptr null, ptr null)"))
+				return r, g.typeOf(x)
 			}
 			if ref.Func != nil {
+				if ref.Func.Receiver != nil && !ref.Func.IsStatic {
+					thunk := g.methodThunk(ref.Func)
+					r := c.temp()
+					c.emit(xm.StringCat("  ", r, " = call ptr @xm_closure_new(ptr @", thunk, ", ptr null, ptr null)"))
+					return r, g.typeOf(x)
+				}
 				return g.makeClosure(ref.Func, false, "", nil), g.typeOf(x)
 			}
 		}
@@ -2379,10 +2388,24 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 }
 
 func (g *gen) emitMemberRef(x *ast.MemberRefExpr) (string, *types.Type) {
-	obj, _ := g.expr(x.X)
+	c := g.curFn
+	obj, objT := g.expr(x.X)
 	ref, _ := g.expr(x.Ref)
-	_ = obj
-	return ref, g.typeOf(x)
+	// Bind the receiver object into the unbound member-function closure:
+	// fn already points to the method thunk; allocate an env slot holding obj.
+	fn := c.temp()
+	c.emit(xm.StringCat("  ", fn, " = call ptr @xm_closure_fn(ptr ", ref, ")"))
+	env := c.temp()
+	c.emit(xm.StringCat("  ", env, " = call ptr @xm_env_alloc(i64 8)"))
+	if isRefType(objT) {
+		c.emit(xm.StringCat("  call void @xm_retain(ptr ", obj, ")"))
+	}
+	c.emit(xm.StringCat("  store ptr ", obj, ", ptr ", env))
+	bound := c.temp()
+	c.emit(xm.StringCat("  ", bound, " = call ptr @xm_closure_new(ptr ", fn, ", ptr ", env, ", ptr null)"))
+	g.dropRef(ref)
+	g.dropTmp(obj, objT)
+	return bound, g.typeOf(x)
 }
 
 // ---------------------------------------------------------------------------
@@ -2903,10 +2926,10 @@ func (g *gen) makeClosure(fn *checker.FuncInfo, member bool, recv string, recvT 
 
 func (g *gen) methodThunk(fn *checker.FuncInfo) string {
 	key := xm.StringCat("thunk_", g.sanitize(g.funcName(fn)))
-	if _, ok := g.globalSet[key]; ok {
+	if g.thunks[key] {
 		return key
 	}
-	g.globalSet[key] = true
+	g.thunks[key] = true
 	// Build a small wrapper: ptr fn(ptr closure, args...) -> calls receiver with args.
 	var b strings.Builder
 	target := g.funcName(fn)
@@ -2932,11 +2955,11 @@ func (g *gen) methodThunk(fn *checker.FuncInfo) string {
 	if fn.Result == nil {
 		retLL = "void"
 	}
-	g.fDecls = append(g.fDecls, xm.StringCat("declare ", retLL, " @", key, "(", strings.Join(ptys, ", "), ")\n"))
+	_ = ptys
 	b.WriteString(xm.StringCat("define internal ", retLL, " @", key, "(", strings.Join(pdecls, ", "), ") {\n"))
 	b.WriteString("entry:\n")
-	b.WriteString("  %recv_slot = call ptr @xm_closure_env(ptr %cl)\n")
-	b.WriteString("  %recv = load ptr, ptr %recv_slot\n")
+	// `%cl` is the closure environment passed by callClosure; slot 0 holds the receiver.
+	b.WriteString("  %recv = load ptr, ptr %cl\n")
 	if retLL == "void" {
 		b.WriteString(xm.StringCat("  call void @", target, "(", strings.Join(callArgs, ", "), ")\n"))
 		b.WriteString("  ret void\n")
@@ -3687,6 +3710,9 @@ func (g *gen) emitImplicitCtorCall(td *checker.TypeDef, x *ast.CallExpr, _ any, 
 func (g *gen) emitFuncValueCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types.Type) (string, *types.Type) {
 	var callee string
 	var ct *types.Type
+	if ci != nil && ci.FuncType != nil {
+		ct = ci.FuncType
+	}
 	switch f := x.Fun.(type) {
 	case *ast.LambdaExpr:
 		callee, ct = g.expr(f)
@@ -4955,7 +4981,7 @@ func (g *gen) spreadIntoSeq(vec string, targetKind types.Kind, targetElemT *type
 		srcElemT = types.Unknown
 	}
 	dstElemT := targetElemT
-	if dstElemT == nil || dstElemT.Kind == types.KindUnknown {
+	if dstElemT == nil {
 		dstElemT = srcElemT
 	}
 	idxSlot := g.allocI64(c, 0)

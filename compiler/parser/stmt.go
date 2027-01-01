@@ -900,6 +900,9 @@ func (p *Parser) parseReturn() *ast.ReturnStmt {
 				}
 			}
 			p.expect(lexer.TokRBracket)
+		} else if p.at(lexer.TokLBrace) {
+			// Bare brace initializer as return value: `return {a, b};`.
+			st.Value = p.parseInitList(nil)
 		} else {
 			st.Value = p.parseExpr()
 		}
