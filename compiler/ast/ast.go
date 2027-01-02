@@ -454,6 +454,44 @@ type YieldStmt struct{ Base }
 
 func (*YieldStmt) stmtNode() {}
 
+// SendStmt is `ch <- value;`.
+type SendStmt struct {
+	Base
+	Chan  Expr
+	Value Expr
+}
+
+func (*SendStmt) stmtNode() {}
+
+// GoStmt is `go expr;`.
+type GoStmt struct {
+	Base
+	Call Expr
+}
+
+func (*GoStmt) stmtNode() {}
+
+// SelectCase is one select arm.
+type SelectCase struct {
+	Base
+	Default   bool
+	Send      bool
+	Chan      Expr
+	Value     Expr // send value, or receive assignment dest
+	Names     []string
+	CommaOk   bool
+	Decl      bool
+	Body      []Stmt
+}
+
+// SelectStmt is `select { case ... }`.
+type SelectStmt struct {
+	Base
+	Cases []SelectCase
+}
+
+func (*SelectStmt) stmtNode() {}
+
 // DestructureStmt is `auto [a, b] = expr` or `auto {x, y} = obj`.
 type DestructureStmt struct {
 	Base
@@ -660,6 +698,15 @@ type AwaitExpr struct {
 }
 
 func (*AwaitExpr) exprNode() {}
+
+// RecvExpr is `<-ch`. CommaOk is set when used as `auto [v, ok] = <-ch`.
+type RecvExpr struct {
+	Base
+	X       Expr
+	CommaOk bool
+}
+
+func (*RecvExpr) exprNode() {}
 
 type NameOfExpr struct {
 	Base
@@ -872,6 +919,29 @@ func Walk(n Node, fn func(Node) bool) {
 		if x.Value != nil {
 			Walk(x.Value, fn)
 		}
+	case *SendStmt:
+		if x.Chan != nil {
+			Walk(x.Chan, fn)
+		}
+		if x.Value != nil {
+			Walk(x.Value, fn)
+		}
+	case *GoStmt:
+		if x.Call != nil {
+			Walk(x.Call, fn)
+		}
+	case *SelectStmt:
+		for i := range x.Cases {
+			if x.Cases[i].Chan != nil {
+				Walk(x.Cases[i].Chan, fn)
+			}
+			if x.Cases[i].Value != nil {
+				Walk(x.Cases[i].Value, fn)
+			}
+			for _, s := range x.Cases[i].Body {
+				Walk(s, fn)
+			}
+		}
 	case *ExprStmt:
 		if x.X != nil {
 			Walk(x.X, fn)
@@ -964,6 +1034,10 @@ func Walk(n Node, fn func(Node) bool) {
 			Walk(x.X, fn)
 		}
 	case *AwaitExpr:
+		if x.X != nil {
+			Walk(x.X, fn)
+		}
+	case *RecvExpr:
 		if x.X != nil {
 			Walk(x.X, fn)
 		}

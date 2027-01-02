@@ -45,7 +45,7 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 
 ### 2. Lexer
 - 负责把预处理后的源码切成 Token
-- 处理关键字、标识符、字面量（含数字后缀、`char`/`string` 转义）、运算符
+- 处理关键字、标识符、字面量（含数字后缀、`char`/`string` 转义）、运算符；内建类型关键字包括 `string` 与 `buffer`
 - 支持模板字符串 `` `...${expr}...` ``（可跨行；输出普通 `string` 拼接/格式化语义）
 - 识别 `import`、`export`、`impl`、`init`、字段 tag 反引号字面量、装饰器 `@name`
 
@@ -118,9 +118,9 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 ### 8. Code Generator
 - 遍历 AST 生成 LLVM IR
 - 处理：
-  - 基本类型映射（`bool`、整数、`byte`、`char`、`f64`、`decimal`、`enum`）
+  - 基本类型映射（`bool`、整数、`byte`、`char`、`f64`、`decimal`、`enum`、内建 `string`、内建 `buffer`）
   - 引用类型（引用计数头 + 对象/fat pointer）
-  - 容器（`string`、`array`、`vector`、`map`、`set`、`optional`）
+  - 容器（`array`、`vector`、`map`、`set`、`optional`）
   - 函数调用、重载、虚派发；通过接口类型调用时按具体对象转到实现类方法
   - 控制流（`switch`、范围 `for`、`out`/`break`/`defer` 清理路径）
   - 异常（landing pad / runtime 调用）与 goroutine 挂起/恢复点
@@ -132,7 +132,8 @@ LLVM 工具链（llc / clang）→ 链接（静态并入运行时、标准库与
 需要用 C 或 LLVM IR 实现的基础运行时：
 - 引用计数操作（retain / release，跨线程原子操作）
 - 对象分配器（线程本地缓存，tcmalloc 风格）
-- `string` 实现（UTF-8、不可变、Copy-on-Write）
+- `string` 实现，全面对齐 Node.js / V8：UTF-16 代码单元、Latin-1 单字节与 UTF-16 双字节顺序串、Cons 拼接、Sliced 切片、External、Thin、按需扁平化；Cons / Sliced 最小长度 13；API 对齐 Node.js `String`
+- `buffer` 实现，全面对齐 Node.js `Buffer`：backing store + `byteOffset` + `length` 视图、小对象分配池、完整 `Buffer` API
 - `decimal` 高精度实现
 - `vector` / `map` / `set` / `array` / `optional` 基础实现
 - `println` / `print` / 控制台标准流 / 错误类型（`Error`、`FileError`、`IoError`）

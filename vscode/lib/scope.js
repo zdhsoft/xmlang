@@ -1199,6 +1199,8 @@ function resolveMemberType(model, displayType, memberName, opts) {
       if (base === 'optional' && p.args[0]) map.T = p.args[0];
       return metaMethodToResult(m, map);
     }
+    const sm = (builtins.STATIC_METHODS[base] || []).find((x) => x.name === memberName);
+    if (sm) return metaMethodToResult(sm, {});
     return null;
   }
   if (base === 'entry') {
@@ -1392,7 +1394,8 @@ function indexedType(model, baseType, tokens, start, bracketIdx) {
   const p = typeUtils.parseTypeString(baseType);
   if (p.base === 'vector' || p.base === 'array') return p.args[0] || 'unknown';
   if (p.base === 'map') return p.args[1] || 'unknown';
-  if (p.base === 'string') return 'char';
+  if (p.base === 'string') return 'string';
+  if (p.base === 'buffer') return 'byte';
   if (p.base && p.base.startsWith('__namespace__')) return 'unknown';
   // 用户类型 operator[]
   const decl = findTypeDeclaration(model, p.base);
@@ -1431,7 +1434,8 @@ function elementTypeOf(iterType) {
   if (!iterType) return null;
   const p = typeUtils.parseTypeString(iterType);
   if (p.base === 'vector' || p.base === 'array' || p.base === 'set') return p.args[0] || 'unknown';
-  if (p.base === 'string') return 'char';
+  if (p.base === 'string') return 'string';
+  if (p.base === 'buffer') return 'byte';
   if (p.base === 'map') {
     const k = p.args[0] || 'unknown';
     const v = p.args[1] || 'unknown';
@@ -1536,6 +1540,19 @@ function listTypeMembers(model, displayType) {
         returnType: ret,
         params,
         meta: m,
+        insertParams: true,
+      });
+    }
+    for (const m of builtins.STATIC_METHODS[p.base] || []) {
+      out.push({
+        name: m.name,
+        kind: 'method',
+        detail: m.signature,
+        documentation: m.documentation || '',
+        returnType: m.returnType,
+        params: m.params || [],
+        meta: m,
+        static: true,
         insertParams: true,
       });
     }

@@ -1,0 +1,50 @@
+// 内建 buffer：布局与 API 对齐 Node.js Buffer
+void main() {
+    buffer buf = buffer.from("tést");
+    println(buf.length());                 // 5
+    println(buf.to_string("hex"));         // "74c3a97374"
+    println(buf.to_string());              // "tést"
+    println(buf[0]);                       // 116
+    println(buf.at(-1));                   // 116
+
+    buffer zeros = buffer.alloc(4);
+    zeros[0] = byte(0x61);
+    println(zeros.to_string("latin1"));    // "a\0\0\0"
+    println(buffer.byte_length("tést"));   // 5
+
+    buffer view = buf.subarray(0, 2);
+    view[0] = byte(0x54);                  // 与 buf 共享字节
+    println(buf.to_string());              // "Tést"
+
+    buffer copy = buffer.from(buf);
+    copy[0] = byte(0x74);                  // 只改副本
+    println(buf.to_string());              // "Tést"
+    println(copy.to_string());             // "tést"
+
+    buffer joined = buffer.concat(vector<buffer>{
+        buffer.from("hello"),
+        buffer.from(" "),
+        buffer.from("xmcpp")
+    });
+    println(joined.to_string());           // "hello xmcpp"
+    println(joined.includes("xmcpp"));     // true
+    println(joined.index_of("xmcpp"));     // 6
+    println(buffer.compare(buffer.from("a"), buffer.from("b"))); // -1
+    println(buffer.from("ab").equals(buffer.from("ab")));        // true
+
+    buffer nums = buffer.alloc(8);
+    nums.write_uint16_le(0x1234, 0);
+    println(nums.read_uint16_le(0));       // 4660
+    nums.write_int32_be(0x01020304, 2);
+    println(nums.read_int32_be(2));        // 16909060
+
+    buffer hexed = buffer.from("68656c6c6f", "hex");
+    println(hexed.to_string());            // "hello"
+    println(hexed.hex_slice());            // "68656c6c6f"
+    println(buffer.is_utf8(hexed));        // true
+    println(buffer.is_latin1("café"));     // true
+
+    for (auto b : buffer.from(vector<i32>{1, 2, 3})) {
+        println(b);                        // 1 / 2 / 3
+    }
+}

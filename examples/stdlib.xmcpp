@@ -15,7 +15,7 @@ void main() {
     println(abs(-3));
     println(min(2, 9));
     println(sqrt(9.0));
-    println(repeat("ab", 2));
+    println("ab".repeat(2));
     println(join(vector<string>{"a", "b"}, "-"));
 
     auto nums = vector<i32>{3, 1, 2};

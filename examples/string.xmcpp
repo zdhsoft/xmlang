@@ -1,0 +1,46 @@
+// 内建 string：布局与 API 对齐 Node.js / V8
+void main() {
+    string s = "hello";
+    string t = s;
+    s += " world";
+    println(s);                           // "hello world"
+    println(t);                           // "hello"
+
+    println(s.length());                  // 11，UTF-16 代码单元
+    println(s[0]);                        // "h"
+    println(s.char_at(1));                // "e"
+    println(s.char_code_at(0));           // 104
+    println("😄".length());               // 2
+    println("😄".code_point_at(0));       // 128516
+
+    println(s.includes("world"));         // true
+    println(s.starts_with("hello"));      // true
+    println(s.ends_with("world"));        // true
+    println(s.index_of("world"));         // 6
+    println(s.slice(0, 5));               // "hello"
+    println(s.slice(-5));                 // "world"
+    println(s.substring(6, 11));          // "world"
+    println("Mozilla".substring(5, 2));   // "zil"，start > end 时交换
+    println("cat".char_at(9));            // ""
+    println("hello".at(-1));              // "o"
+    println("ab".repeat(3));              // "ababab"
+    println("7".pad_start(3, "0"));       // "007"
+    println("😄".split("").size());       // 2，按 UTF-16 代码单元拆分
+
+    auto parts = "a,b,c".split(",");
+    println(parts.size());                // 3
+    println(parts[1]);                    // "b"
+
+    auto cleaned = "  Hello World  "
+        .trim()
+        .to_lower_case()
+        .replace("world", "xmcpp");
+    println(cleaned);                     // "hello xmcpp"
+
+    println(string.from_char_code(65, 66));          // "AB"
+    println(string.from_code_point(0x1F600));        // "😀"
+
+    for (auto ch : "a😄b") {
+        println(ch);                      // "a" / "😄" / "b"
+    }
+}

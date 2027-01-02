@@ -22,6 +22,8 @@ const (
 	KindChar
 	KindByte
 	KindString
+	KindBuffer
+	KindChan
 	KindDecimal
 	KindNil
 	KindUnknown
@@ -37,7 +39,6 @@ const (
 	KindClass
 	KindInterface
 	KindEnum
-	KindPromise
 	KindType // type value in expression position
 	KindRange
 )
@@ -46,7 +47,8 @@ const (
 type Type struct {
 	Kind       Kind
 	Name       string  // named user types, or builtin display
-	Args       []*Type // generic arguments: vector<T>, map<K,V>, Promise<T>
+	Args       []*Type // generic arguments: vector<T>, map<K,V>, chan<T>
+	ChanDir    int     // 0 bidirectional, 1 receive-only, 2 send-only
 	Elem       *Type   // pointer/optional/vector element
 	Key        *Type   // map key
 	Val        *Type   // map value
@@ -118,6 +120,7 @@ var (
 	Char     = &Type{Kind: KindChar, Name: "char"}
 	F64      = &Type{Kind: KindF64, Name: "f64"}
 	String   = &Type{Kind: KindString, Name: "string", IsString: true}
+	Buffer   = &Type{Kind: KindBuffer, Name: "buffer"}
 	Decimal  = &Type{Kind: KindDecimal, Name: "decimal"}
 	Nil      = &Type{Kind: KindNil, Name: "nil"}
 	Unknown  = &Type{Kind: KindUnknown, Name: "unknown"}
@@ -129,7 +132,7 @@ var builtins = map[string]*Type{
 	"void": Void, "bool": Bool,
 	"i8": I8, "i16": I16, "i32": I32, "i64": I64, "i128": I128,
 	"u8": U8, "u16": U16, "u32": U32, "u64": U64, "u128": U128,
-	"byte": Byte, "char": Char, "f64": F64, "string": String, "decimal": Decimal,
+	"byte": Byte, "char": Char, "f64": F64, "string": String, "buffer": Buffer, "decimal": Decimal,
 	"nil": Nil, "unknown": Unknown, "error": Error,
 	"auto": Unknown,
 }
@@ -185,12 +188,24 @@ func Optional(elem *Type) *Type {
 	return &Type{Kind: KindOptional, Name: "optional", Elem: elem, Args: []*Type{elem}}
 }
 
-// Promise returns Promise<T>.
-func Promise(elem *Type) *Type {
+const (
+	ChanBoth = 0
+	ChanRecv = 1
+	ChanSend = 2
+)
+
+// Chan returns chan<T> with the given direction.
+func Chan(elem *Type, dir int) *Type {
 	if elem == nil {
-		elem = Void
+		elem = Unknown
 	}
-	return &Type{Kind: KindPromise, Name: "Promise", Elem: elem, Args: []*Type{elem}}
+	name := "chan"
+	if dir == ChanRecv {
+		name = "<-chan"
+	} else if dir == ChanSend {
+		name = "chan<-"
+	}
+	return &Type{Kind: KindChan, Name: name, Elem: elem, Args: []*Type{elem}, ChanDir: dir}
 }
 
 // Tuple returns [T1, T2, ...].
@@ -226,8 +241,8 @@ func MapOf(k, v *Type) *Type { return Map(k, v) }
 // SetOf is an alias for Set.
 func SetOf(elem *Type) *Type { return Set(elem) }
 
-// PromiseTo is an alias for Promise.
-func PromiseTo(elem *Type) *Type { return Promise(elem) }
+// ChanTo is an alias for Chan.
+func ChanTo(elem *Type) *Type { return Chan(elem, ChanBoth) }
 
 // SizeOf returns a conservative byte size for value types (used by sizeof).
 func SizeOf(t *Type) int64 {
@@ -253,7 +268,7 @@ func SizeOf(t *Type) int64 {
 		return 8
 	case KindChar, KindF64:
 		return 8
-	case KindPointer, KindString, KindVector, KindMap, KindSet, KindArray, KindOptional, KindStruct, KindClass, KindInterface, KindFunc, KindDecimal, KindPromise, KindEnum:
+	case KindPointer, KindString, KindBuffer, KindChan, KindVector, KindMap, KindSet, KindArray, KindOptional, KindStruct, KindClass, KindInterface, KindFunc, KindDecimal, KindEnum:
 		return 8
 	}
 	return 0
@@ -295,8 +310,8 @@ func (t *Type) IsReference() bool {
 		return false
 	}
 	switch t.Kind {
-	case KindString, KindDecimal, KindArray, KindVector, KindMap, KindSet, KindOptional, KindUnknown,
-		KindStruct, KindClass, KindInterface, KindFunc, KindPromise, KindPointer:
+	case KindString, KindBuffer, KindChan, KindDecimal, KindArray, KindVector, KindMap, KindSet, KindOptional, KindUnknown,
+		KindStruct, KindClass, KindInterface, KindFunc, KindPointer:
 		return true
 	}
 	return false
@@ -337,7 +352,7 @@ func (t *Type) Element() *Type {
 		return Unknown
 	}
 	switch t.Kind {
-	case KindVector, KindArray, KindSet, KindOptional, KindPromise:
+	case KindVector, KindArray, KindSet, KindOptional, KindChan:
 		return t.Elem
 	case KindMap:
 		return t.Val
@@ -356,8 +371,11 @@ func Equal(a, b *Type) bool {
 	if a.Kind != b.Kind {
 		return false
 	}
-	if a.Kind == KindString || a.Kind == KindDecimal {
+	if a.Kind == KindString || a.Kind == KindBuffer || a.Kind == KindDecimal {
 		return true
+	}
+	if a.Kind == KindChan && a.ChanDir != b.ChanDir {
+		return false
 	}
 	// User-declared types are identified by their declaration.
 	if a.DeclType != nil || b.DeclType != nil {
@@ -421,9 +439,9 @@ func (t *Type) IsBuiltin() bool {
 		return false
 	}
 	switch t.Kind {
-	case KindVoid, KindBool, KindInt, KindUint, KindF64, KindChar, KindByte, KindString, KindDecimal, KindNil, KindUnknown:
+	case KindVoid, KindBool, KindInt, KindUint, KindF64, KindChar, KindByte, KindString, KindBuffer, KindChan, KindDecimal, KindNil, KindUnknown:
 		return true
-	case KindVector, KindArray, KindMap, KindSet, KindOptional, KindPromise, KindPointer:
+	case KindVector, KindArray, KindMap, KindSet, KindOptional, KindPointer:
 		return true
 	case KindInterface:
 		return t.IsError || t.Name == "error"
@@ -448,8 +466,16 @@ func (t *Type) String() string {
 		return xm.StringCat("set<", t.Elem.String(), ">")
 	case KindOptional:
 		return xm.StringCat("optional<", t.Elem.String(), ">")
-	case KindPromise:
-		return xm.StringCat("Promise<", t.Elem.String(), ">")
+	case KindChan:
+		if t.ChanDir == ChanRecv {
+			return xm.StringCat("<-chan<", t.Elem.String(), ">")
+		}
+		if t.ChanDir == ChanSend {
+			return xm.StringCat("chan<-<", t.Elem.String(), ">")
+		}
+		return xm.StringCat("chan<", t.Elem.String(), ">")
+	case KindBuffer:
+		return "buffer"
 	case KindTuple:
 		parts := make([]string, len(t.TupleElems))
 		for i, e := range t.TupleElems {
@@ -607,12 +633,18 @@ func FromTypeRef(ref *ast.TypeRef, resolve func(name string, args []*Type) *Type
 			} else {
 				base = Optional(args[0])
 			}
-		case "Promise":
+		case "chan", "<-chan", "chan<-":
+			dir := ChanBoth
+			if ref.Name == "<-chan" {
+				dir = ChanRecv
+			} else if ref.Name == "chan<-" {
+				dir = ChanSend
+			}
 			if len(args) != 1 {
-				list.Errorf(file, ref.Span().Start.Line, ref.Span().Start.Col, "Promise expects exactly 1 type argument")
-				base = Promise(Unknown)
+				list.Errorf(file, ref.Span().Start.Line, ref.Span().Start.Col, "chan expects exactly 1 type argument")
+				base = Chan(Unknown, dir)
 			} else {
-				base = Promise(args[0])
+				base = Chan(args[0], dir)
 			}
 		default:
 			if b := Builtin(name); b != nil {

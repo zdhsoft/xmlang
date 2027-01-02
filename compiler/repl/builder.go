@@ -103,7 +103,7 @@ func (t *toolchain) link(ir string) (string, error) {
 	if err := os.WriteFile(t.progLL, []byte(ir), 0o644); err != nil {
 		return "", err
 	}
-	out, err := t.runClang(
+	linkArgs := []string{
 		t.optLevel,
 		"-Wno-override-module",
 		"-Wno-deprecated-declarations",
@@ -112,7 +112,11 @@ func (t *toolchain) link(ir string) (string, error) {
 		t.progLL, t.runtimeObj, t.sysObj,
 		"-lpthread", "-lm",
 		"-o", t.progExe,
-	)
+	}
+	if runtime.GOOS == "darwin" {
+		linkArgs = append(linkArgs, "-framework", "CoreFoundation")
+	}
+	out, err := t.runClang(linkArgs...)
 	if err != nil {
 		return "", &buildError{Output: out}
 	}

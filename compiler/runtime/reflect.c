@@ -391,7 +391,7 @@ void *xm_reflect_field(void *recv, XmString *name) {
     XmReflectTypeMeta *m = xm_rmeta_get(t->type_id, 0);
     if (!m) return xm_box_obj_unknown(NULL);
     for (int64_t i = 0; i < m->field_count; i++) {
-        if (name->data && strcmp(m->fields[i].name, name->data) == 0) {
+        if (name && strcmp(m->fields[i].name, xm_str_utf8(name)) == 0) {
             XmReflectField *f = xm_rfield_new(t->type_id, i, t->target);
             void *box = xm_box_obj_unknown(f);
             xm_release(f);
@@ -408,7 +408,7 @@ void *xm_reflect_method(void *recv, XmString *name) {
     XmReflectTypeMeta *m = xm_rmeta_get(t->type_id, 0);
     if (!m) return xm_box_obj_unknown(NULL);
     for (int64_t i = 0; i < m->method_count; i++) {
-        if (name->data && strcmp(m->methods[i].name, name->data) == 0) {
+        if (name && strcmp(m->methods[i].name, xm_str_utf8(name)) == 0) {
             XmReflectMethod *f = xm_rmethod_new(t->type_id, i, t->target);
             void *box = xm_box_obj_unknown(f);
             xm_release(f);
@@ -472,9 +472,9 @@ XmVector *xm_reflect_members(void *recv) {
 int64_t xm_reflect_has_decorator(void *recv, XmString *name) {
     void *obj = xm_reflect_unwrap(recv);
     XmReflectTypeMeta *m = xm_rmeta_get(xm_reflect_tid_of(obj), 0);
-    if (!m || !name || !name->data) return 0;
+    if (!m || !name) return 0;
     for (int64_t i = 0; i < m->decorator_count; i++) {
-        if (strcmp(m->decorators[i], name->data) == 0) return 1;
+        if (strcmp(m->decorators[i], xm_str_utf8(name)) == 0) return 1;
     }
     return 0;
 }
@@ -582,13 +582,13 @@ void xm_reflect_field_set(void *recv, void *box) {
 
 XmString *xm_reflect_field_tag(void *recv, XmString *key) {
     void *obj = xm_reflect_unwrap(recv);
-    if (!xm_is_rfield(obj) || !key || !key->data) return xm_str_cstr("");
+    if (!xm_is_rfield(obj) || !key) return xm_str_cstr("");
     XmReflectField *f = (XmReflectField *)obj;
     XmReflectTypeMeta *m = xm_rmeta_get(f->type_id, 0);
     if (!m || f->index < 0 || f->index >= m->field_count) return xm_str_cstr("");
     XmReflectFieldMeta *fm = &m->fields[f->index];
     for (int64_t i = 0; i < fm->tag_count; i++) {
-        if (strcmp(fm->tags[i].key, key->data) == 0) {
+        if (strcmp(fm->tags[i].key, xm_str_utf8(key)) == 0) {
             const char *v = fm->tags[i].value ? fm->tags[i].value : "";
             return xm_str_cstr(v);
         }
@@ -612,13 +612,13 @@ typedef void *(*XmReflectThunk)(void *self, XmVector *args);
 
 void *xm_reflect_call(void *recv, XmString *name, XmVector *args) {
     void *obj = xm_reflect_unwrap(recv);
-    if (!xm_is_rtype(obj) || !name || !name->data) return NULL;
+    if (!xm_is_rtype(obj) || !name) return NULL;
     XmReflectType *t = (XmReflectType *)obj;
     XmReflectTypeMeta *m = xm_rmeta_get(t->type_id, 0);
     if (!m) return NULL;
     void *self = xm_target_obj(t->target);
     for (int64_t i = 0; i < m->method_count; i++) {
-        if (strcmp(m->methods[i].name, name->data) == 0 && m->methods[i].thunk) {
+        if (strcmp(m->methods[i].name, xm_str_utf8(name)) == 0 && m->methods[i].thunk) {
             XmReflectThunk fn = (XmReflectThunk)m->methods[i].thunk;
             return fn(self, args);
         }

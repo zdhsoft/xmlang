@@ -7,6 +7,7 @@
 - `import` / `export` 参考 Node.js；每个 `.xmcpp` 文件就是一个模块，不写 `module` 声明
 - 构建时用到的模块与运行时一起静态链接进单一独立可执行文件
 - xmcpp 没有 `int` / `uint` 类型；整数使用 `i8`/`i16`/`i32`/`i64`/`i128` 与对应无符号类型，布尔类型为 `bool`
+- `string`、`buffer` 是语言内建基础类型，不是 `langlib` 中的库类型。`string` 对齐 Node.js / V8，`buffer` 对齐 Node.js `Buffer`
 
 ## 与系统对接（对照 Go）
 
@@ -57,7 +58,7 @@ langlib/
 | `std.error` | 标准错误类型 | `Error impl: error`、`IoError impl: error`、`FileError impl: error` |
 | `std.fs` | 文件操作 | `File`、`open`、`readFile`、`writeFile`、`exists`；失败抛出 `FileError`；`~File()` 自动关闭 |
 | `std.math` | 常用数学函数 | `abs`、`min`、`max`、`sqrt`、`pow`、`sin`、`cos`、`tan`、`floor`、`ceil`、`round`、`PI` |
-| `std.string` | 字符串工具 | `is_blank`、`repeat`、`join`，以及内建方法的模块级封装 |
+| `std.string` | 字符串辅助 | `is_blank`、`join`；Node.js `String` 方法属于内建 `string` |
 | `std.collections` | 集合算法 | `sort`、`reverse`、`find`、`contains` |
 | `std.json` | JSON | `to_json`、`from_json<T>`，按字段 tag `json` 序列化；`json:"-"` 忽略字段；`omitempty` 省略空值；支持 `vector`/`array` |
 | `internal.syscall` | `syscall` | 按平台转发到 macOS / Linux / Windows |

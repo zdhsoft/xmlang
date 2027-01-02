@@ -8,7 +8,7 @@ const KEYWORDS = new Set([
   'struct', 'class', 'interface', 'enum', 'type', 'const', 'auto',
   'void', 'bool', 'i8', 'i16', 'i32', 'i64', 'i128',
   'u8', 'u16', 'u32', 'u64', 'u128', 'byte', 'char', 'f64', 'decimal',
-  'string', 'int', 'uint', 'array', 'vector', 'map', 'set', 'optional', 'unknown', 'error',
+  'string', 'buffer', 'int', 'uint', 'array', 'vector', 'map', 'set', 'optional', 'unknown', 'error',
   'nil', 'true', 'false',
   'if', 'else', 'while', 'do', 'for', 'switch', 'case', 'default',
   'break', 'continue', 'out', 'return', 'defer', 'try', 'catch', 'finally', 'throw',
@@ -20,7 +20,7 @@ const KEYWORDS = new Set([
 // 被视为类型关键字/内建类型名的 token 文本
 const TYPE_KEYWORDS = new Set([
   'void', 'bool', 'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128',
-  'byte', 'char', 'f64', 'decimal', 'string', 'int', 'uint', 'array', 'vector', 'map',
+  'byte', 'char', 'f64', 'decimal', 'string', 'buffer', 'int', 'uint', 'array', 'vector', 'map',
   'set', 'optional', 'unknown', 'error', 'chan', 'auto',
 ]);
 

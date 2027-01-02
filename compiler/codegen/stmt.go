@@ -179,10 +179,6 @@ func (g *gen) emitTryLeaves() {
 
 func (g *gen) defaultRet() string {
 	g.emitTryLeaves()
-	if c := g.curFn; c != nil && c.retT != nil && c.retT.Kind == types.KindPromise {
-		p := g.wrapPromise("", c.retT.Elem)
-		return xm.StringCat("  ret ptr ", p)
-	}
 	if c := g.curFn; c != nil && c.retLL != "void" {
 		return xm.StringCat("  ret ", c.retLL, " ", zeroLL(c.retLL))
 	}
@@ -247,12 +243,7 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	savedFunc := g.curFunc
 	g.curSubst = g.substFor(fn)
 	g.curFunc = fn
-	asyncSpawn := fn.IsAsync && fn.Decl != nil && fn.Decl.Body != nil && !fn.IsCtor && !fn.IsDtor
-	bodyName := name
-	if asyncSpawn {
-		bodyName = xm.StringCat(name, "_run")
-	}
-	c := g.newFn(bodyName, params, ptypes, fn.Result)
+	c := g.newFn(name, params, ptypes, fn.Result)
 	g.curFn = c
 	argIdx := 0
 	if fn.Receiver != nil && !fn.IsStatic {
@@ -291,32 +282,9 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 	if fn.IsCtor && fn.Receiver != nil {
 		g.emitCtorPrologue(fn, c)
 	}
-	asyncWrap := fn.Decl != nil && fn.Decl.Async
-	var asyncCatch, asyncDone string
-	if asyncWrap {
-		buf := c.temp()
-		c.emit(xm.StringCat("  ", buf, " = alloca [48 x i32], align 16"))
-		c.emit(xm.StringCat("  call void @xm_try_enter(ptr ", buf, ")"))
-		c.tryDepth++
-		rv := c.temp()
-		c.emit(xm.StringCat("  ", rv, " = call i64 @setjmp(ptr ", buf, ")"))
-		matched := c.temp()
-		c.emit(xm.StringCat("  ", matched, " = icmp ne i64 ", rv, ", 0"))
-		asyncCatch = c.label("async_catch")
-		asyncDone = c.label("async_body")
-		c.emit(xm.StringCat("  br i1 ", matched, ", label %", asyncCatch, ", label %", asyncDone))
-		c.emit(xm.StringCat(asyncDone, ":"))
-		c.terminated = false
-	}
 	bodyEnded := false
 	if fn.Decl != nil && fn.Decl.Body != nil {
 		bodyEnded = g.emitNonTargetBlock(fn.Decl.Body)
-	}
-	if asyncWrap && !c.fnEnded && !bodyEnded {
-		c.emit("  call void @xm_try_leave()")
-		if c.tryDepth > 0 {
-			c.tryDepth--
-		}
 	}
 	if !c.fnEnded {
 		if bodyEnded {
@@ -335,27 +303,10 @@ func (g *gen) emitFunction(fn *checker.FuncInfo) {
 		}
 		c.terminated = true
 	}
-	if asyncWrap {
-		c.emit(xm.StringCat(asyncCatch, ":"))
-		c.terminated = false
-		c.emit("  call void @xm_try_leave()")
-		exc := c.temp()
-		c.emit(xm.StringCat("  ", exc, " = call ptr @xm_exc_current()"))
-		box := c.temp()
-		c.emit(xm.StringCat("  ", box, " = call ptr @xm_box_ref(i64 18, ptr ", exc, ")"))
-		rej := c.temp()
-		c.emit(xm.StringCat("  ", rej, " = call ptr @xm_promise_reject(ptr ", box, ")"))
-		c.emit(xm.StringCat("  ret ptr ", rej))
-		c.terminated = true
-		c.fnEnded = true
-	}
 	g.curFn = saved
 	g.curSubst = savedSubst
 	g.curFunc = savedFunc
 	g.bodies = append(g.bodies, c.build())
-	if asyncSpawn {
-		g.bodies = append(g.bodies, g.emitAsyncWrapper(fn, name, bodyName, params, ptypes)...)
-	}
 }
 
 func (g *gen) emitAsyncWrapper(fn *checker.FuncInfo, wrapName, bodyName, params string, ptypes []*types.Type) []string {
@@ -1065,7 +1016,12 @@ func (g *gen) stmt(s ast.Stmt) {
 	case *ast.DestructureStmt:
 		g.destructureStmt(st)
 	case *ast.YieldStmt:
-		c.emit("  call void @xm_fiber_yield()")
+	case *ast.SendStmt:
+		g.emitSend(st)
+	case *ast.GoStmt:
+		g.emitGo(st)
+	case *ast.SelectStmt:
+		g.emitSelect(st)
 	}
 }
 
@@ -1692,7 +1648,26 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 		iter, _ = g.expr(s.Iterable)
 		idxSlot = &slot{ptr: g.allocI64(c, 0), t: types.I64}
 		endVal = c.temp()
-		c.emit(xm.StringCat("  ", endVal, " = call i64 @xm_str_len(ptr ", iter, ")"))
+		c.emit(xm.StringCat("  ", endVal, " = call i64 @xm_str_cp_count(ptr ", iter, ")"))
+		if ri.DeclVar != nil {
+			declSlot = g.declFromSlot(ri.DeclVar, true)
+			c.emit(xm.StringCat("  store ptr null, ptr ", declSlot.ptr))
+		}
+		body = func() {
+			if declSlot != nil {
+				idx := c.temp()
+				c.emit(xm.StringCat("  ", idx, " = load i64, ptr ", idxSlot.ptr))
+				ch := c.temp()
+				c.emit(xm.StringCat("  ", ch, " = call ptr @xm_str_cp_at(ptr ", iter, ", i64 ", idx, ")"))
+				g.storeSlotVal(declSlot, ch, types.String)
+				g.dropRef(ch)
+			}
+		}
+	case "buffer":
+		iter, _ = g.expr(s.Iterable)
+		idxSlot = &slot{ptr: g.allocI64(c, 0), t: types.I64}
+		endVal = c.temp()
+		c.emit(xm.StringCat("  ", endVal, " = call i64 @xm_buf_len(ptr ", iter, ")"))
 		if ri.DeclVar != nil {
 			declSlot = g.declFromSlot(ri.DeclVar, true)
 		}
@@ -1700,11 +1675,53 @@ func (g *gen) rangeForStmt(s *ast.RangeForStmt) {
 			if declSlot != nil {
 				idx := c.temp()
 				c.emit(xm.StringCat("  ", idx, " = load i64, ptr ", idxSlot.ptr))
-				ch := c.temp()
-				c.emit(xm.StringCat("  ", ch, " = call i64 @xm_str_char_at(ptr ", iter, ", i64 ", idx, ")"))
-				c.emit(xm.StringCat("  store ", c.g.llType(declSlot.t), " ", ch, ", ptr ", declSlot.ptr))
+				bv := c.temp()
+				c.emit(xm.StringCat("  ", bv, " = call i64 @xm_buf_get(ptr ", iter, ", i64 ", idx, ")"))
+				tr := c.temp()
+				c.emit(xm.StringCat("  ", tr, " = trunc i64 ", bv, " to i8"))
+				c.emit(xm.StringCat("  store i8 ", tr, ", ptr ", declSlot.ptr))
 			}
 		}
+	case "chan":
+		iter, _ = g.expr(s.Iterable)
+		if ri.DeclVar != nil {
+			declSlot = g.declFromSlot(ri.DeclVar, true)
+			if isRefType(ri.Elem) {
+				c.emit(xm.StringCat("  store ptr null, ptr ", declSlot.ptr))
+			}
+		}
+		condL := c.label("chan_cond")
+		bodyL := c.label("chan_body")
+		endL := c.label("chan_end")
+		c.emit(xm.StringCat("  br label %", condL))
+		c.emit(xm.StringCat(condL, ":"))
+		c.terminated = false
+		slotv := c.temp()
+		c.emit(xm.StringCat("  ", slotv, " = alloca [16 x i8], align 8"))
+		ok := c.temp()
+		c.emit(xm.StringCat("  ", ok, " = call i64 @xm_chan_recv(ptr ", iter, ", ptr ", slotv, ")"))
+		alive := c.temp()
+		c.emit(xm.StringCat("  ", alive, " = icmp ne i64 ", ok, ", 0"))
+		c.emit(xm.StringCat("  br i1 ", alive, ", label %", bodyL, ", label %", endL))
+		c.emit(xm.StringCat(bodyL, ":"))
+		c.terminated = false
+		if declSlot != nil {
+			val := g.loadChanSlot(slotv, ri.Elem)
+			g.storeSlotVal(declSlot, val, ri.Elem)
+			g.dropTmp(val, ri.Elem)
+		}
+		c.ctrl = append(c.ctrl, ctrlScope{kind: "loop", breakL: endL})
+		c.continueTo = append(c.continueTo, condL)
+		g.emitLoopBody(s.Body)
+		if !c.terminated {
+			c.emit(xm.StringCat("  br label %", condL))
+		}
+		c.ctrl = c.ctrl[:len(c.ctrl)-1]
+		c.continueTo = c.continueTo[:len(c.continueTo)-1]
+		c.emit(xm.StringCat(endL, ":"))
+		c.terminated = false
+		g.dropRef(iter)
+		return
 	case "range":
 		// `for (auto i : 0..n)` or `for (i32 i : a..b)`
 		re, ok := s.Iterable.(*ast.RangeExpr)
@@ -2121,12 +2138,7 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 	if s.Value == nil {
 		g.emitAllDefers()
 		g.emitTryLeaves()
-		if c.retT != nil && c.retT.Kind == types.KindPromise {
-			p := g.wrapPromise("", c.retT.Elem)
-			c.emit(xm.StringCat("  ret ptr ", p))
-		} else {
-			c.emit("  ret void")
-		}
+		c.emit("  ret void")
 		c.terminated = true
 		c.fnEnded = true
 		return
@@ -2137,7 +2149,7 @@ func (g *gen) retStmt(s *ast.ReturnStmt) {
 		val = g.convert(val, vt, c.retT, s.Value)
 	}
 	// Preserve return value across defer execution by storing into an alloca.
-	if c.retLL == "void" && (c.retT == nil || c.retT.Kind != types.KindPromise) {
+	if c.retLL == "void" {
 		g.dropTmp(val, vt)
 		g.emitAllDefers()
 		g.emitTryLeaves()

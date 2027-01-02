@@ -336,11 +336,9 @@ func TestParseLambdas(t *testing.T) {
 		}
 	}
 
-	// async lambda
-	asyncE := exprOf(t, "async [](x) { await f(x); }")
-	al, ok := asyncE.(*ast.LambdaExpr)
-	if !ok || !al.Async {
-		t.Fatalf("async lambda = %#v", asyncE)
+	recv := exprOf(t, "<-ch")
+	if _, ok := recv.(*ast.RecvExpr); !ok {
+		t.Fatalf("recv = %#v", recv)
 	}
 }
 
@@ -367,13 +365,21 @@ func TestParseKeywordIntrinsics(t *testing.T) {
 	if _, ok := ce.Fun.(*ast.TypeExprNode); !ok {
 		t.Fatalf("cast fun = %T", ce.Fun)
 	}
-	pcast := exprOf(t, "Promise<i32>.resolve(1)")
-	pm, ok := pcast.(*ast.CallExpr)
+	bcast := exprOf(t, "buffer.alloc(4)")
+	bm, ok := bcast.(*ast.CallExpr)
 	if !ok {
-		t.Fatalf("Promise cast = %#v", pcast)
+		t.Fatalf("buffer alloc = %#v", bcast)
 	}
-	if _, ok := pm.Fun.(*ast.MemberExpr); !ok {
-		t.Fatalf("promise fun = %T", pm.Fun)
+	if _, ok := bm.Fun.(*ast.MemberExpr); !ok {
+		t.Fatalf("buffer fun = %T", bm.Fun)
+	}
+	mk := exprOf(t, "make(chan<i32>, 2)")
+	mc, ok := mk.(*ast.CallExpr)
+	if !ok {
+		t.Fatalf("make chan = %#v", mk)
+	}
+	if id, ok := mc.Fun.(*ast.Ident); !ok || id.Name != "make" {
+		t.Fatalf("make fun = %#v", mc.Fun)
 	}
 }
 
@@ -457,7 +463,7 @@ func TestParseTemplateLiteral(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestParseFunctionDeclModifiers(t *testing.T) {
-	f := parseSrc(t, `export async i32 fetch(string url, i32 retries = 3, ...args) {
+	f := parseSrc(t, `export i32 fetch(string url, i32 retries = 3, ...args) {
     return 1;
 }
 extern void log(string msg);
@@ -468,7 +474,7 @@ static i32 counter(i32 n) { return n; }
 		t.Fatalf("decls = %d, want 4", len(f.Decls))
 	}
 	fn := f.Decls[0].(*ast.FuncDecl)
-	if fn.Name != "fetch" || !fn.Async || !fn.Export {
+	if fn.Name != "fetch" || !fn.Export {
 		t.Fatalf("fn = %+v", fn)
 	}
 	if fn.ReturnType == nil || fn.ReturnType.Name != "i32" {
@@ -924,7 +930,7 @@ try {
 }
 throw Error("boom");
 throw;
-yield;
+go work();
 `)
 	if len(stmts) != 5 {
 		t.Fatalf("stmts = %d, want 5", len(stmts))
@@ -954,7 +960,7 @@ yield;
 	if reth.X != nil {
 		t.Fatalf("rethrow should have nil expr, got %#v", reth.X)
 	}
-	if _, ok := stmts[4].(*ast.YieldStmt); !ok {
+	if _, ok := stmts[4].(*ast.GoStmt); !ok {
 		t.Fatalf("stmt4 = %T", stmts[4])
 	}
 }

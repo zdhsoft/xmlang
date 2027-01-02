@@ -151,6 +151,20 @@ func lowerStmt(s ast.Stmt) ast.Stmt {
 		lowerBlock(x.Finally)
 	case *ast.DestructureStmt:
 		x.Value = lowerExpr(x.Value)
+	case *ast.SendStmt:
+		x.Chan = lowerExpr(x.Chan)
+		x.Value = lowerExpr(x.Value)
+	case *ast.GoStmt:
+		x.Call = lowerExpr(x.Call)
+	case *ast.SelectStmt:
+		for i := range x.Cases {
+			x.Cases[i].Chan = lowerExpr(x.Cases[i].Chan)
+			x.Cases[i].Value = lowerExpr(x.Cases[i].Value)
+			for j, st := range x.Cases[i].Body {
+				x.Cases[i].Body[j] = lowerStmt(st)
+			}
+		}
+	case *ast.YieldStmt:
 	}
 	return s
 }
@@ -204,6 +218,8 @@ func lowerExpr(e ast.Expr) ast.Expr {
 	case *ast.SpreadExpr:
 		x.X = lowerExpr(x.X)
 	case *ast.AwaitExpr:
+		x.X = lowerExpr(x.X)
+	case *ast.RecvExpr:
 		x.X = lowerExpr(x.X)
 	case *ast.NameOfExpr:
 		// Argument is not evaluated; leave as syntax for name extraction.

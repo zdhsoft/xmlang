@@ -262,17 +262,29 @@ func (c *Checker) checkExpr(node ast.Expr, expected bool) *types.Type {
 	case *ast.SpreadExpr:
 		t = c.checkExpr(e.X, false)
 	case *ast.AwaitExpr:
+		t = types.Unknown
+		c.diagAt(e, "await is not supported")
+	case *ast.RecvExpr:
 		xt := c.checkExpr(e.X, false)
-		if !c.asyncOK {
-			c.diagAt(e, "await is only allowed inside an async function, async lambda or main")
+		if xt == nil {
+			xt = types.Unknown
 		}
-		if xt != nil && xt.Kind == types.KindPromise {
-			t = xt.Elem
-		} else if xt != nil && xt.Kind != types.KindUnknown {
-			c.diagAt(e, "await requires a Promise<T>, got %s", xt.String())
+		if xt.Kind != types.KindUnknown && xt.Kind != types.KindChan {
+			c.diagAt(e, "receive requires a channel, got %s", xt.String())
 			t = types.Unknown
+		} else if e.CommaOk {
+			el := types.Unknown
+			if xt.Elem != nil {
+				el = xt.Elem
+			}
+			t = types.Tuple([]*types.Type{el, types.Bool})
+		} else if xt.Elem != nil {
+			t = xt.Elem
 		} else {
 			t = types.Unknown
+		}
+		if xt.Kind == types.KindChan && xt.ChanDir == types.ChanSend {
+			c.diagAt(e, "cannot receive from send-only channel")
 		}
 	case *ast.LambdaExpr:
 		t = c.checkLambda(e)
@@ -897,7 +909,7 @@ func (c *Checker) ordered(a, b *types.Type) bool {
 	if a.Kind == types.KindUnknown || b.Kind == types.KindUnknown {
 		return true
 	}
-	return (a.IsNumeric() && b.IsNumeric()) || (a.Kind == types.KindString && b.Kind == types.KindString) || (a.Kind == types.KindEnum && b.Kind == types.KindEnum)
+	return (a.IsNumeric() && b.IsNumeric()) || (a.Kind == types.KindString && b.Kind == types.KindString) || (a.Kind == types.KindBuffer && b.Kind == types.KindBuffer) || (a.Kind == types.KindEnum && b.Kind == types.KindEnum)
 }
 
 func promoteInt(a, b *types.Type) *types.Type {
@@ -1144,8 +1156,10 @@ func (c *Checker) assignCheck(node ast.Expr, want *types.Type, ctx string) {
 	if got.Kind == types.KindOptional && types.Equal(got.Elem, want) {
 		return
 	}
-	if want.Kind == types.KindPromise && types.Equal(want.Elem, got) {
-		return
+	if want.Kind == types.KindChan && got.Kind == types.KindChan && types.Equal(want.Elem, got.Elem) {
+		if got.ChanDir == types.ChanBoth || got.ChanDir == want.ChanDir {
+			return
+		}
 	}
 	if want.Kind == types.KindTuple && got.Kind == types.KindTuple && len(got.TupleElems) == len(want.TupleElems) {
 		ok := true
@@ -1326,6 +1340,12 @@ func (c *Checker) checkCall(e *ast.CallExpr) *types.Type {
 		}
 		if id.Name == "sizeof" {
 			return types.U128
+		}
+		if id.Name == "make" {
+			return c.checkMake(e)
+		}
+		if id.Name == "close" {
+			return c.checkClose(e)
 		}
 		// Free function / imported function.
 		if fs := c.lookupFuncs(c.mod, id.Name); len(fs) > 0 {
@@ -1558,31 +1578,8 @@ func (c *Checker) checkBracedCall(e *ast.CallExpr) *types.Type {
 }
 
 func (c *Checker) checkPromiseAll(e *ast.CallExpr) *types.Type {
-	if len(e.Args) != 1 {
-		c.diagAt(e, "Promise.all expects 1 argument, got %d", len(e.Args))
-		for _, a := range e.Args {
-			c.checkExpr(a.Value, false)
-		}
-		t := types.Promise(types.Vector(types.Unknown))
-		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "promise.all", Type: t}
-		c.Info.Types[e] = t
-		return t
-	}
-	at := c.checkExpr(e.Args[0].Value, false)
-	elem := types.Unknown
-	if at != nil && (at.Kind == types.KindVector || at.Kind == types.KindArray) && at.Elem != nil {
-		if at.Elem.Kind == types.KindPromise && at.Elem.Elem != nil {
-			elem = at.Elem.Elem
-		} else {
-			c.diagAt(e.Args[0].Value, "Promise.all expects vector<Promise<T>>, got %s", at.String())
-		}
-	} else if at != nil && at.Kind != types.KindUnknown {
-		c.diagAt(e.Args[0].Value, "Promise.all expects vector<Promise<T>>, got %s", at.String())
-	}
-	t := types.Promise(types.Vector(elem))
-	c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "promise.all", Args: []*types.Type{at}, Type: t}
-	c.Info.Types[e] = t
-	return t
+	c.diagAt(e, "Promise is not supported")
+	return types.Unknown
 }
 
 func (c *Checker) hasRelationalOps(t *types.Type) bool {
@@ -1595,20 +1592,6 @@ func (c *Checker) hasRelationalOps(t *types.Type) bool {
 }
 
 func (c *Checker) promiseTypeOf(fun ast.Expr) *types.Type {
-	switch f := fun.(type) {
-	case *ast.TypeExprNode:
-		t := c.resolveTypeRefIn(c.mod, f.Type)
-		if t != nil && t.Kind == types.KindPromise {
-			return t
-		}
-	case *ast.Ident:
-		if f.Name == "Promise" {
-			if len(f.TypeArgs) == 1 {
-				return types.Promise(c.resolveTypeRefIn(c.mod, f.TypeArgs[0]))
-			}
-			return types.Promise(types.Unknown)
-		}
-	}
 	return nil
 }
 
@@ -2177,7 +2160,7 @@ func collectTypeSubst(p *types.Type, a *types.Type, subst map[string]*types.Type
 		return
 	}
 	switch p.Kind {
-	case types.KindVector, types.KindArray, types.KindSet, types.KindOptional, types.KindPromise, types.KindPointer:
+	case types.KindVector, types.KindArray, types.KindSet, types.KindOptional, types.KindChan, types.KindPointer:
 		if a.Elem != nil {
 			collectTypeSubst(p.Elem, a.Elem, subst)
 		}
@@ -2432,41 +2415,29 @@ func (c *Checker) checkMemberCallRaw(e *ast.CallExpr, me *ast.MemberExpr) *types
 			return c.checkModuleCall(e, me, md)
 		}
 	}
-	// Promise.all(vector<Promise<T>>) -> Promise<vector<T>>
-	if me.Name == "all" {
-		if id, ok := me.X.(*ast.Ident); ok && id.Name == "Promise" {
-			return c.checkPromiseAll(e)
+	if te, ok := me.X.(*ast.TypeExprNode); ok && te.Type != nil {
+		if te.Type.Name == "string" {
+			if t := c.checkStringStatic(e, me); t != nil {
+				return t
+			}
 		}
-		if te, ok := me.X.(*ast.TypeExprNode); ok && te.Type != nil && te.Type.Name == "Promise" && len(te.Type.Args) == 0 {
-			return c.checkPromiseAll(e)
+		if te.Type.Name == "buffer" {
+			if t := c.checkBufferStatic(e, me); t != nil {
+				return t
+			}
 		}
 	}
-	// Promise<T>.resolve / Promise<T>.reject as static factories.
-	if pt := c.promiseTypeOf(me.X); pt != nil && (me.Name == "resolve" || me.Name == "reject") {
-		elem := pt.Elem
-		if elem == nil {
-			elem = types.Unknown
-		}
-		argTypes := make([]*types.Type, 0, len(e.Args))
-		for _, a := range e.Args {
-			argTypes = append(argTypes, c.checkExpr(a.Value, false))
-		}
-		if me.Name == "resolve" {
-			if elem.Kind == types.KindVoid {
-				if len(e.Args) != 0 {
-					c.diagAt(e, "Promise<void>.resolve expects 0 arguments, got %d", len(e.Args))
-				}
-			} else if len(e.Args) != 1 {
-				c.diagAt(e, "Promise.resolve expects 1 argument, got %d", len(e.Args))
-			} else {
-				c.assignCheck(e.Args[0].Value, elem, "Promise.resolve argument")
+	if id, ok := me.X.(*ast.Ident); ok {
+		if id.Name == "string" {
+			if t := c.checkStringStatic(e, me); t != nil {
+				return t
 			}
-		} else if len(e.Args) != 1 {
-			c.diagAt(e, "Promise.reject expects 1 argument, got %d", len(e.Args))
 		}
-		c.Info.Calls[e] = &CallInfo{Kind: CallBuiltin, Builtin: "promise." + me.Name, RecvExpr: me.X, RecvType: pt, Args: argTypes, Type: pt}
-		c.Info.Types[e] = pt
-		return pt
+		if id.Name == "buffer" {
+			if t := c.checkBufferStatic(e, me); t != nil {
+				return t
+			}
+		}
 	}
 	// Enum type static method: `Color.name()`.
 	if td := c.resolveCalleeTypeDef(me.X); td != nil && td.Kind == "enum" && me.Name == "name" {
@@ -2841,6 +2812,13 @@ func (c *Checker) checkMember(e *ast.MemberExpr) *types.Type {
 	if recvT == nil {
 		recvT = types.Unknown
 	}
+	if recvT.Kind == types.KindType && recvT.Elem != nil && recvT.Elem.Kind == types.KindBuffer {
+		switch e.Name {
+		case "pool_size", "max_length", "max_string_length", "inspect_max_bytes":
+			c.Info.Types[e] = types.I32
+			return types.I32
+		}
+	}
 	optionalChain := e.Optional
 	if recvT.Kind == types.KindPointer {
 		recvT = recvT.Elem
@@ -3032,7 +3010,12 @@ func (c *Checker) checkIndex(e *ast.IndexExpr) *types.Type {
 		if idxT != nil && !idxT.IsInteger() && idxT.Kind != types.KindUnknown {
 			c.diagAt(e.Index, "string index must be an integer, got %s", idxT.String())
 		}
-		return types.Char
+		return types.String
+	case types.KindBuffer:
+		if idxT != nil && !idxT.IsInteger() && idxT.Kind != types.KindUnknown {
+			c.diagAt(e.Index, "buffer index must be an integer, got %s", idxT.String())
+		}
+		return types.Byte
 	case types.KindVector, types.KindArray:
 		if idxT != nil && !idxT.IsInteger() && idxT.Kind != types.KindUnknown {
 			c.diagAt(e.Index, "index must be an integer, got %s", idxT.String())
@@ -3097,7 +3080,10 @@ func (c *Checker) checkLambda(e *ast.LambdaExpr) *types.Type {
 				}
 			}
 		case cap.Name != "":
-			v := c.lookupLocal(cap.Name)
+			v := (*VarInfo)(nil)
+			if savedBlock != nil {
+				v = savedBlock.lookup(cap.Name)
+			}
 			if v == nil && c.curType != nil {
 				if fi := findField(c.curType, cap.Name); fi != nil {
 					li.Captures = append(li.Captures, CaptureInfo{Name: cap.Name, Type: fi.Type})
@@ -3393,31 +3379,23 @@ func (c *Checker) builtinMethod(recvT *types.Type, name string, typeArgs []*ast.
 	// enum type name() isn't method call on instance; handled on instance.
 	switch recvT.Kind {
 	case types.KindString:
-		switch name {
-		case "length", "byte_length", "index_of":
-			if name == "index_of" {
-				return mk(types.I32, ParamInfo{Name: "sub", Type: types.String})
-			}
-			return mk(types.I32)
-		case "substring":
-			return mk(types.String, ParamInfo{Name: "start", Type: types.I32}, ParamInfo{Name: "length", Type: types.I32})
-		case "contains", "starts_with", "ends_with":
-			return mk(types.Bool, ParamInfo{Name: "s", Type: types.String})
-		case "split":
-			return mk(types.Vector(types.String), ParamInfo{Name: "sep", Type: types.String})
-		case "trim", "to_lower", "to_upper":
-			return mk(types.String)
-		case "replace":
-			return mk(types.String, ParamInfo{Name: "old", Type: types.String}, ParamInfo{Name: "new", Type: types.String})
-		case "is_empty":
-			return mk(types.Bool)
-		case "to_string":
-			return mk(types.String)
-		case "clone":
-			return mk(types.String)
-		case "char_at":
-			return mk(types.Char, ParamInfo{Name: "i", Type: types.I32})
+		ms := c.stringMethods(name)
+		if len(ms) > 0 {
+			ms[0].Name = name
 		}
+		return ms
+	case types.KindBuffer:
+		ms := c.bufferMethods(name)
+		if len(ms) > 0 {
+			ms[0].Name = name
+		}
+		return ms
+	case types.KindChan:
+		ms := c.chanMethods(name)
+		if len(ms) > 0 {
+			ms[0].Name = name
+		}
+		return ms
 	case types.KindVector:
 		el := recvT.Elem
 		if el == nil {
@@ -3543,17 +3521,6 @@ func (c *Checker) builtinMethod(recvT *types.Type, name string, typeArgs []*ast.
 		case "to_string":
 			return mk(types.String)
 		}
-	case types.KindPromise:
-		el := recvT.Elem
-		if el == nil {
-			el = types.Unknown
-		}
-		switch name {
-		case "then":
-			return mk(types.Promise(el), ParamInfo{Name: "fn", Type: types.Unknown})
-		case "catch":
-			return mk(types.Promise(el), ParamInfo{Name: "fn", Type: types.Unknown})
-		}
 	}
 	return nil
 }
@@ -3580,8 +3547,16 @@ func (c *Checker) checkBuiltinMethodCall(e *ast.CallExpr, me *ast.MemberExpr, re
 	}
 	// Validate fixed parameter types (best-effort for builtins).
 	if fi.Name != "map" && fi.Name != "filter" && fi.Name != "for_each" && fi.Name != "call" {
-		if len(e.Args) != len(fi.Params) && !(fi.Name == "substring" && len(e.Args) == 1) {
+		flex := recvT != nil && (recvT.Kind == types.KindString || recvT.Kind == types.KindBuffer)
+		if !flex && len(e.Args) != len(fi.Params) && !(fi.Name == "substring" && len(e.Args) == 1) {
 			c.diagAt(e, "method %s expects %d arguments, got %d", me.Name, len(fi.Params), len(e.Args))
+		}
+		if flex && len(fi.Params) > 0 && len(e.Args) == 0 && fi.Name != "slice" && fi.Name != "substring" && fi.Name != "to_string" &&
+			!strings.HasSuffix(fi.Name, "_slice") && fi.Name != "subarray" && !strings.HasPrefix(fi.Name, "read_") && !strings.HasPrefix(fi.Name, "write_") {
+			if fi.Name != "fill" && fi.Name != "includes" && fi.Name != "index_of" && fi.Name != "last_index_of" && fi.Name != "write" &&
+				fi.Name != "concat" && fi.Name != "normalize" && fi.Name != "pad_start" && fi.Name != "pad_end" {
+				c.diagAt(e, "method %s expects arguments", me.Name)
+			}
 		}
 		for i, a := range e.Args {
 			if i < len(fi.Params) && fi.Params[i].Type != nil && fi.Params[i].Type.Kind != types.KindUnknown {

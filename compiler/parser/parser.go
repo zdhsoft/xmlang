@@ -92,7 +92,7 @@ func (p *Parser) expect(k lexer.Kind) lexer.Token {
 // after a syntax error, avoiding loops where expect() would keep returning
 // the same token.
 func (p *Parser) couldStart(k, got lexer.Kind) bool {
-	if k == lexer.TokIdent && (lexer.IsTypeKeyword(got) || got == lexer.TokPromise || got == lexer.TokErrorType) {
+	if k == lexer.TokIdent && (lexer.IsTypeKeyword(got) || got == lexer.TokErrorType) {
 		return true
 	}
 	if k == lexer.TokSemicolon && (got == lexer.TokRBrace || got == lexer.TokEOF) {

@@ -2,7 +2,7 @@
 void main() {
     auto s = "  Hello World  "
         .trim()
-        .to_lower()
+        .to_lower_case()
         .replace("world", "xmcpp");
 
     println(s);                           // "hello xmcpp"

@@ -28,7 +28,7 @@
 | 4.3 | 可选链 | `obj?.field?.method()` | 任一环为 `nil` 则整体结果为 `nil` |
 | 4.4 | 空值合并 | `expr ?? default` | 左侧为 `nil` 时取默认值 |
 | 4.5 | 扩展运算符 | `{...v, x}` / `f(...v)` | 展开容器或参数列表 |
-| 4.6 | 字符串链式调用 | `s.trim().to_lower().replace(...)` | 连续调用返回新字符串的方法 |
+| 4.6 | 字符串链式调用 | `s.trim().to_lower_case().replace(...)` | 连续调用返回新字符串的方法 |
 | 4.7 | Go 风格类型转换 | `T(value)` | 显式类型转换 |
 | 4.8 | 动态类型检查 | `x.is<T>()` / `x.as<T>()` | 检查并取出 `unknown` 中的值 |
 | 4.9 | Lambda | `[capture](args) -> T { ... }` | 匿名函数/闭包 |
@@ -158,7 +158,7 @@ void main() {
 - 尝试修改 `const` 变量会产生编译错误。
 - 可以用 `export const` 导出给其他模块。
 - 与 `#const` 不同：`const` 是语言级常量，可以参与普通表达式；`#const` 是编译开关，仅用于编译期。
-- 来源：`requirements.md` §3.4、§14.7。
+- 来源：`requirements.md` §3.5、§14.7。
 
 ---
 
@@ -274,10 +274,10 @@ void check(string user, error err) {
 
 **规则**
 
-- 引用类型（`string`、对象、接口、指针等）可以直接放在条件中判断是否为空。
+- 引用类型（`string`、`buffer`、对象、接口、指针等）可以直接放在条件中判断是否为空。
 - `if (x)` 等价于 `if (x != nil)`；`if (!x)` 等价于 `if (x == nil)`。
 - 仅适用于可以为 `nil` 的引用类型；值类型（`i32`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
-- 参考：`requirements.md` §19.8；`language-spec.md` §6.2、§4.8。
+- 参考：`requirements.md` §19.8；`language-spec.md` §6.2、§4.9。
 
 ---
 
@@ -657,7 +657,7 @@ void main() {
 
 ```xmcpp
 auto t = "  Hello World  ".trim();
-auto l = t.to_lower();
+auto l = t.to_lower_case();
 auto r = l.replace("world", "xmcpp");
 ```
 
@@ -667,7 +667,7 @@ auto r = l.replace("world", "xmcpp");
 void main() {
     auto s = "  Hello World  "
         .trim()
-        .to_lower()
+        .to_lower_case()
         .replace("world", "xmcpp");
 
     println(s);                       // "hello xmcpp"
@@ -676,8 +676,8 @@ void main() {
 
 **规则**
 
-- `string` 是不可变类型，修改类方法返回新的字符串，因此可以连续链式调用。
-- 文档提到的常用字符串方法包括 `length`、`substring`、`contains`、`split`、`trim`、`to_lower`、`replace` 等。
+- `string` 是与 `i32` 同类的内建基础类型，不可变；变换方法返回新字符串，因此可以连续链式调用。
+- 字符串函数全面对齐 Node.js `String`，名称使用 `snake_case`。常用方法包括 `length()`、`includes()`、`slice()`、`substring()`、`split()`、`trim()`、`to_lower_case()`、`replace()`、`replace_all()` 等。`slice` 支持负下标；`substring` 在 `start > end` 时交换参数。
 - 参考：`requirements.md` §3.1、§19.7；`language-spec.md` §4.4。
 
 ---
@@ -720,7 +720,7 @@ void main() {
 - 字符串与数字之间进行解析或格式化。
 - 从 `unknown` 转换时要求动态类型匹配，否则产生运行时错误。
 - 不相关类型之间不会隐式转换。
-- 来源：`language-spec.md` §4.10；`requirements.md` §13。
+- 来源：`language-spec.md` §4.11；`requirements.md` §13。
 
 ---
 
@@ -762,7 +762,7 @@ void main() {
 - `unknown` 可以存放任意类型的值。
 - 使用前必须通过 `is<T>()` 检查，或用 `as<T>()` 显式取出。
 - `unknown` 是引用类型，常用于可变参数、反射结果和动态数据。
-- 来源：`language-spec.md` §4.7。
+- 来源：`language-spec.md` §4.8。
 
 ---
 
@@ -1014,12 +1014,12 @@ void main() {
 **规则**
 
 - `nil` 表示“没有对象”。
-- 只有引用类型可以为 `nil`：`string`、`vector`、`map`、`set`、`array`、`optional<T>`、`decimal`、`unknown`、`chan<T>`、`class` 对象、接口、函数引用、指针等。
+- 只有引用类型可以为 `nil`：`string`、`buffer`、`vector`、`map`、`set`、`array`、`optional<T>`、`decimal`、`unknown`、`chan<T>`、`class` 对象、接口、函数引用、指针等。
 - 值类型（`i32`、`f64`、`byte`、`char`、`bool`）不能为 `nil`。
 - 与 `nil` 比较用于检查引用是否为空。
 - 对 `nil` 引用解引用或调用方法会产生运行时错误。
 - `nil` 是所有引用类型的零值。
-- 来源：`language-spec.md` §4.8。
+- 来源：`language-spec.md` §4.9。
 
 ---
 
@@ -1055,15 +1055,24 @@ void main() {
     for (auto i : 0..3) {
         println(i);
     }
+
+    for (auto ch : "ab") {            // 按 Unicode 码点产出 string
+        println(ch);
+    }
+
+    buffer buf = buffer.from("ab");
+    for (auto b : buf) {              // 按字节产出 byte
+        println(b);
+    }
 }
 ```
 
 **规则**
 
 - 使用 C++ 风格的 `for (auto x : container)` 统一遍历容器。
-- 适用于 `vector`、`array`、`map`、`set`、范围表达式、枚举，以及 `chan<T>`（持续接收直到关闭并取空）。
+- 适用于 `vector`、`array`、`map`、`set`、范围表达式、枚举、`string`（按 Unicode 码点产出 `string`）、`buffer`（按字节产出 `byte`），以及 `chan<T>`（持续接收直到关闭并取空）。
 - `auto` 自动推断元素类型。
-- 来源：`requirements.md` §3.2、§7；`language-spec.md` §4.5、§6.4。
+- 来源：`requirements.md` §3.3、§7；`language-spec.md` §4.6、§6.4。
 
 ---
 
@@ -1109,7 +1118,7 @@ void main() {
 - `for (auto x : EnumName)` 遍历该枚举的全部成员。
 - 可通过 `i32(enum_value)` 转换为底层整数。
 - 也可通过反射获取枚举信息。
-- 来源：`requirements.md` §3.3。
+- 来源：`requirements.md` §3.4。
 
 ---
 
@@ -1781,7 +1790,7 @@ void main() {
 - 枚举类型支持 `.name()` 获取类型名称。
 - 名称信息由编译器生成，运行时可用。
 - 也可通过反射 `reflect(Color)` 获取类型名与成员信息。
-- 来源：`requirements.md` §3.3、§3.4。
+- 来源：`requirements.md` §3.4、§3.5。
 
 ---
 
@@ -1814,7 +1823,7 @@ void main() {
 - 文档中 `nameof` 用于常量，返回其标识符名称字符串。
 - 名称信息由编译器生成，运行时可用。
 - 也可通过反射 `reflect(常量).name()` 获取。
-- 来源：`requirements.md` §3.4、§19.13；`language-spec.md` §5.11。
+- 来源：`requirements.md` §3.5、§19.13；`language-spec.md` §5.11。
 
 ---
 
@@ -2386,7 +2395,7 @@ void main() {
 | `error` 接口 | 内建错误接口，包含 `code()` 与 `message()` | `language-spec.md` §10；`requirements.md` §10 |
 | 内存模型 | 全堆分配 + 引用计数；不自动处理循环引用 | `language-spec.md` §13；`requirements.md` §4 |
 | goroutine 与 channel | 对齐 Go：`go` / `chan` / `select`，G-M-P 调度，`GOMAXPROCS`，启动时只有主线程 | `language-spec.md` §14；`requirements.md` §9 |
-| 内建容器与类型 | `string`、`vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown` 等 | `language-spec.md` §4；`requirements.md` §3 |
+| 内建容器与类型 | `string`、`buffer` 是与 `i32` 同类的基础类型；`string` 对齐 Node.js / V8，`buffer` 对齐 Node.js `Buffer`；另有 `vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown` 等 | `language-spec.md` §4；`requirements.md` §3 |
 | 直接执行与 REPL | `xmcpp file.xmcpp`、`xmcpp repl` | `requirements.md` §22 |
 
 ---

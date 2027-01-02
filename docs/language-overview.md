@@ -9,7 +9,7 @@
 | 语言名 | xmcpp（项目/仓库名 xmlang） |
 | 无头文件 | `import` / `export` 参考 Node.js；每个源文件是一个模块，不需要 `module` 声明 |
 | 无通用宏 | 仅保留 `#define` / `#const` / `#import` / `#if*` 编译开关，不做文本替换 |
-| 内建类型 | `string`、`vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown`、`error` 等 |
+| 内建类型 | `string`、`buffer` 与 `i32` 等一样是基础语言类型；另有 `vector`、`map`、`set`、`array`、`decimal`、`optional`、`unknown`、`error` 等 |
 | 内存模型 | 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算） |
 | 面向对象 | `struct` 全 public、可有方法/模板、方法非虚、不支持派生；`class` 支持方法、单继承，用 `impl:` 实现接口；接口供编译器检查实现，并可作为变量、参数、返回值和字段类型 |
 | 泛型 | 简化泛型 + 约束，单态化，无 SFINAE |
@@ -40,7 +40,8 @@ export i32 add(i32 a, i32 b) {
 - `bool`：布尔类型，值为 `true` / `false`
 - `f64`（仅 64 位浮点）
 - `decimal`（高精度十进制）
-- `string`（不可变 + Copy-on-Write）
+- `string`：内建基础类型；UTF-16 代码单元、V8 风格堆布局，API 对齐 Node.js `String`
+- `buffer`：内建基础类型；可变定长字节序列，布局与 API 对齐 Node.js `Buffer`
 - `byte`、`char`（32 位 Unicode 码点）
 - `bool`、`nil`
 - 容器：`array<T, N>`、`vector<T>`、`map<K, V>`、`set<T>`、`optional<T>`、`unknown`
@@ -67,6 +68,58 @@ void main() {
 - `defer`：块退出时执行，LIFO，异常/`out`/`return` 时仍执行
 - 范围表达式 `a..b`（左闭右开）与 `a..=b`（闭区间）
 - 模板字符串 `` `Hello ${name}` ``
+
+## 字符串
+
+`string` 是与 `i32` 同类的内建基础类型。编码、内存布局和函数全面对齐 Node.js / V8：
+
+```xmcpp
+void main() {
+    auto s = "  Hello World  "
+        .trim()
+        .to_lower_case()
+        .replace("world", "xmcpp");
+    println(s);                 // "hello xmcpp"
+    println("😄".length());     // 2，按 UTF-16 代码单元
+    println("cat"[1]);          // "a"
+}
+```
+
+- 不可变；`length()`、索引、`slice` / `substring` 都按 UTF-16 代码单元
+- `s[i]` / `char_at` 返回单代码单元 `string`；`char_at` 越界返回 `""`，`s[i]` 越界为运行时错误
+- `slice` 支持负下标；`substring` 会交换反序参数，二者都对齐 Node.js
+- 堆表示对齐 V8：单字节/双字节顺序串、Cons 拼接、Sliced 切片、External、Thin
+- 方法名使用 `snake_case`，语义对齐 Node.js，例如 `includes`、`to_lower_case`、`pad_start`、`replace_all`
+- 详见 `language-spec.md` §4.4
+
+## Buffer
+
+`buffer` 是与 `i32`、`string` 同类的内建基础类型。内存布局、编码和函数全面对齐 Node.js `Buffer`：
+
+```xmcpp
+void main() {
+    buffer buf = buffer.from("tést");
+    println(buf.length());             // 5
+    println(buf.to_string("hex"));     // "74c3a97374"
+
+    buffer view = buf.subarray(0, 2);
+    view[0] = byte(0x54);              // 与 buf 共享字节
+    println(buf.to_string());          // "Tést"
+
+    buffer joined = buffer.concat(vector<buffer>{
+        buffer.from("hello"),
+        buffer.from(" "),
+        buffer.from("xmcpp")
+    });
+    println(joined.to_string());       // "hello xmcpp"
+}
+```
+
+- 可变、定长；`length()` 与索引都按字节
+- `alloc` 填零且不入池；`alloc_unsafe` / `from` / `concat` 在小于半池大小时使用内部池
+- `subarray` 共享内存；`buffer.from(buf)` 复制字节
+- 方法名使用 `snake_case`，例如 `to_string`、`index_of`、`read_uint32_le`
+- 详见 `language-spec.md` §4.5
 
 ## 类与结构体
 

@@ -6,7 +6,8 @@
 
 - No header files. Explicit `import` / `export` only, following the Node.js module style. A source file is a module; there is no `module` declaration.
 - No general-purpose preprocessor macros or text substitution. Conditional compilation is done with compile-time switches (`#define`, `#const`, `#import`, `#if*`) and compiler flags.
-- Built-in fundamental data structures: `string`, `array`, `vector`, `map`, `set`, `decimal`, `optional`, `unknown`, etc.
+- Built-in primitive types include `string` and `buffer`, alongside `i32`, `bool`, `f64`, and the other scalar types. `string` and `buffer` are language types, not library classes.
+- Built-in fundamental data structures: `array`, `vector`, `map`, `set`, `decimal`, `optional`, `unknown`, etc.
 - Simplified generics with constraints (instead of full C++ templates).
 - Familiar C++ syntax for most constructs; syntactic sugar stays close to C++, Go, and Node.js.
 - Direct LLVM IR generation.
@@ -38,7 +39,7 @@
 ```text
 import as from export
 struct class interface enum type
-const auto void bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 byte char f64 decimal string
+const auto void bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 byte char f64 decimal string buffer
 array vector map set optional unknown error nil true false
 if else while do for switch case default break continue out return
 defer try catch finally throw
@@ -68,7 +69,7 @@ A literal must fit its target type; otherwise it is a compile-time error.
 
 **Character literals**: `'A'`, `'中'`, `'\u{1F600}'` (32-bit Unicode code point). Escape sequences: `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\0`, `\xNN`, `\u{...}`.
 
-**String literals**: `"hello"` (UTF-8, immutable `string`). Same escape sequences as character literals.
+**String literals**: `"hello"` (immutable `string`). Source files are UTF-8; the runtime stores string values with the Node.js/V8 encoding model in §4.4. Same escape sequences as character literals.
 
 **Template strings**: enclosed in backticks `` ` ``; may span multiple lines and contain `${expr}` interpolation:
 
@@ -194,7 +195,8 @@ export { add, sub };
 | `char` | 32-bit Unicode code point | `'A'`, `'中'`, `'\u{1F600}'` |
 | `f64` | 64-bit IEEE-754 floating point (the only float type) | `3.14` |
 | `decimal` | Arbitrary-precision decimal | `decimal("0.1")` |
-| `string` | Immutable UTF-8 string with copy-on-write | `"hello"` |
+| `string` | Builtin primitive string; Node.js/V8 layout and API | `"hello"` |
+| `buffer` | Builtin primitive byte buffer; Node.js `Buffer` layout and API | `buffer.alloc(4)` |
 | `array<T, N>` | Fixed-size static array | `array<i32, 4>{1, 2, 3, 4}` |
 | `vector<T>` | Dynamic array | `vector<i32>{1, 2, 3}` |
 | `map<K, V>` | Hash map | `map<string, i32>{}` |
@@ -204,7 +206,7 @@ export { add, sub };
 | `unknown` | Dynamic type holding any value | `unknown x = 42;` |
 | `error` | Built-in error interface | see §10 |
 | `nil` | Empty reference value | `string s = nil;` |
-| `enum` | User-defined enumeration | see §4.10 |
+| `enum` | User-defined enumeration | see §4.11 |
 
 ### 4.2 Primitive Integer and Character Types
 
@@ -212,7 +214,7 @@ export { add, sub };
 - Default integer literal type is `i32`.
 - `bool` is a distinct type with values `true` and `false`; it does not convert to or from integers.
 - Fixed-width integer arithmetic wraps modulo 2^N (two's complement) unless an operation explicitly checks overflow. Division/modulo by zero is a runtime error.
-- `byte` is an 8-bit unsigned byte used for binary data, file I/O, and network protocols.
+- `byte` is an 8-bit unsigned byte used for binary data, file I/O, and network protocols. Sequences of bytes are stored in the builtin `buffer` type (§4.5).
 - `char` is a 32-bit Unicode code point; it can hold any Unicode scalar value.
 - No implicit narrowing conversions. Widening between integer types may be implicit when lossless; otherwise use explicit `T(value)`.
 
@@ -242,30 +244,139 @@ println(c == decimal("0.3"));       // true
 
 ### 4.4 string
 
-`string` is **immutable** with copy-on-write. Any modification creates a new string; assigning a string copies the reference cheaply.
+`string` is a **builtin primitive language type**, in the same category as `i32`, `bool`, and `f64`. It is not a library class and not a user-defined type. Memory layout, encoding, and the string API follow Node.js / ECMAScript `String` as implemented by V8.
 
-- `s[i]` returns the `char` at Unicode code point index `i` (read-only); out-of-range access is a runtime error.
-- `s.length()` returns the number of Unicode code points; `s.byte_length()` returns the UTF-8 byte length.
-- `+` and `+=` operate on `string` only; `string + string` produces a new string. Implicit conversion from numbers to string is not allowed; use template strings or `string(x)`.
-- Comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) compares UTF-8/code-point lexicographic order.
-- Strings are safe to share across goroutines without locks.
+A `string` value is an immutable sequence of UTF-16 code units. Like Node.js string primitives, assignment copies the handle; the character data is shared until an operation needs a distinct representation. There is no `new String(...)` wrapper object. Unlike `i32`, a `string` handle may be `nil` under the xmcpp reference model (§4.9).
 
-Built-in string methods (v0.2):
+#### Encoding and indexing
+
+- Indices, `length()`, `slice`, `substring`, `char_at`, `char_code_at`, `code_point_at`, and `s[i]` use UTF-16 code units, same as Node.js.
+- `length()` is the number of UTF-16 code units, not Unicode code points and not UTF-8 bytes.
+- A supplementary-plane character such as `"😄"` has `length() == 2`. `"😄".split("")` yields the two UTF-16 surrogates.
+- `s[i]`, `at(i)`, and `char_at(i)` return a `string` of exactly one UTF-16 code unit, same as Node.js `"cat"[1]`. They never return `char`.
+- `s[i]` is read-only. Out-of-range access is a runtime error. Node.js returns `undefined` for `s[i]` and `at(i)`; xmcpp has no `undefined`, so both are runtime errors when the index is out of range.
+- `char_at(i)` follows Node.js: an out-of-range index returns `""`.
+- `at(i)` follows Node.js relative indexing: a negative index counts from the end (`"abc".at(-1)` is `"c"`).
+- `char_code_at(i)` returns the UTF-16 code unit. Node.js returns `NaN` when the index is out of range; xmcpp returns `i32`, so out-of-range is a runtime error.
+- `code_point_at(i)` returns the Unicode code point starting at that UTF-16 index. A leading surrogate combines with the following trailing surrogate; a trailing surrogate returns only that code unit. Node.js returns `undefined` when out of range; xmcpp raises a runtime error.
+- Range `for` over a `string` yields Unicode code points as one-code-point `string` values, matching Node.js `for...of` / `String.prototype[Symbol.iterator]`.
+- Lone surrogates are allowed. `is_well_formed()` / `to_well_formed()` follow Node.js.
+- `trim` / `trim_start` / `trim_end` strip ECMAScript whitespace, including Unicode spaces and U+FEFF.
+
+Source files remain UTF-8. Literals are decoded into `string` values. File and console I/O convert to and from the runtime string encoding.
+
+#### Memory layout
+
+The runtime copies the V8 string representation model. xmcpp keeps its own reference counting instead of V8 tracing GC; the observable string representations match V8.
+
+| Representation | Role | Layout |
+|----------------|------|--------|
+| Sequential one-byte | Latin-1 / code units `<= 0xFF` | header + inline `uint8` data |
+| Sequential two-byte | UTF-16 | header + inline `uint16` data |
+| Cons | concatenation `a + b` | header + `first` + `second` |
+| Sliced | `slice` / `substring` / long `trim*` view | header + `parent` + `offset` |
+| External | off-heap buffer | header + external resource |
+| Thin | internalized forwarding | header + pointer to canonical string |
+
+Common header fields: reference count, hash, UTF-16 length, representation tag, and encoding tag (one-byte or two-byte).
+
+- Encoding is chosen per string: Latin-1 uses one byte per code unit; otherwise UTF-16 uses two bytes.
+- Concatenation of strings whose combined length is at least 13 creates a cons string instead of copying characters, matching V8 `ConsString::kMinLength`. Shorter concatenations flatten immediately.
+- `slice` / `substring` / `trim` / `trim_start` / `trim_end` of length at least 13 creates a sliced view, matching V8 `SlicedString::kMinLength`. A sliced string's parent is always a sequential or external string; nested slices collapse to the original parent plus a combined offset. Slicing a cons string flattens it first.
+- Operations that need contiguous characters flatten cons strings on demand. Flattening may rewrite the cons node in place to point at a sequential string, matching V8.
+- Identical string keys may be internalized so equality can become a pointer comparison.
+- Strings are immutable and safe to share across goroutines without locks.
+
+Object layout sketch:
+
+```text
+[ refcount | hash | length | repr/encoding | payload ... ]
+
+SeqOneByte:  payload = uint8[length]
+SeqTwoByte:  payload = uint16[length]
+Cons:        payload = first, second
+Sliced:      payload = parent, offset
+External:    payload = external resource pointer
+Thin:        payload = canonical string pointer
+```
+
+#### Operators and conversion
+
+- `+` and `+=` concatenate strings and produce a new string. Implicit conversion from numbers to string is not allowed; use template strings or `string(x)`.
+- Comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) compares UTF-16 code units lexicographically, same as Node.js.
+- `string(x)` converts primitives, enums, and strings, corresponding to Node.js `String(x)` without a wrapper object. `string(ch)` converts a `char` code point. User types may define `to_string()`.
+- `char(s)` is valid only when `s` is a one-code-point string; otherwise it is a runtime error.
+
+#### Built-in API
+
+Method names use xmcpp `snake_case`. Semantics match the corresponding Node.js `String` API. Node.js properties such as `.length` are methods: `length()`.
+
+Static methods:
+
+```text
+string.from_char_code(...codes: i32) -> string     // Node.js String.fromCharCode; each code is ToUint16
+string.from_code_point(...points: i32) -> string   // Node.js String.fromCodePoint; invalid code point is a runtime error
+string.raw(parts: vector<string>, ...subs) -> string
+```
+
+`string.raw` is the xmcpp counterpart of Node.js `String.raw`. xmcpp has no tagged-template syntax, so the raw literal pieces are passed explicitly: substitutions are converted with `string(x)` and interleaved with `parts`. Escape sequences inside `parts` are not processed again.
+
+Instance methods:
 
 ```text
 length() -> i32
-byte_length() -> i32
-substring(start: i32, length: i32 = -1) -> string
-contains(sub: string) -> bool
-starts_with(prefix: string) -> bool
-ends_with(suffix: string) -> bool
-index_of(sub: string) -> i32          // -1 if not found
-split(sep: string) -> vector<string>
+at(index: i32) -> string                 // negative index counts from the end
+char_at(index: i32) -> string
+char_code_at(index: i32) -> i32          // UTF-16 code unit
+code_point_at(index: i32) -> i32         // Unicode code point
+concat(...parts: string) -> string
+includes(search: string, position: i32 = 0) -> bool
+starts_with(search: string, position: i32 = 0) -> bool
+ends_with(search: string, end_position: i32 = length()) -> bool
+index_of(search: string, from_index: i32 = 0) -> i32     // -1 if not found
+last_index_of(search: string, from_index: i32 = length()) -> i32
+locale_compare(other: string) -> i32
+normalize(form: string = "NFC") -> string
+pad_start(target_length: i32, pad: string = " ") -> string
+pad_end(target_length: i32, pad: string = " ") -> string
+repeat(count: i32) -> string
+replace(search: string, replacement: string) -> string     // first match
+replace_all(search: string, replacement: string) -> string
+slice(start: i32 = 0, end: i32 = length()) -> string
+substring(start: i32, end: i32 = length()) -> string
+split(sep: string, limit: i32 = -1) -> vector<string>
+to_lower_case() -> string
+to_upper_case() -> string
+to_locale_lower_case() -> string
+to_locale_upper_case() -> string
 trim() -> string
-to_lower() -> string
-to_upper() -> string
-replace(old: string, new: string) -> string
+trim_start() -> string
+trim_end() -> string
+is_well_formed() -> bool
+to_well_formed() -> string
+to_string() -> string
+value_of() -> string
 ```
+
+Method semantics that follow Node.js and need to be stated explicitly:
+
+- `slice`: negative indices count from the end. After normalization, if `end <= start`, the result is `""`.
+- `substring`: negative or oversize indices clamp to `0` / `length()`. If `start > end`, the arguments are swapped.
+- `replace` replaces the first match only. `replace_all` replaces every match. An empty search string inserts at the start (`replace`) or between every code unit (`replace_all`). Replacement strings honor Node.js patterns `$$`, `$&`, `` $` ``, and `$'`. `$n` / `$<Name>` apply only after a regex type exists.
+- `split` with `sep == ""` splits into UTF-16 code units. `limit == 0` returns an empty vector. An omitted or negative `limit` means no limit. `split` returns `vector<string>`, the xmcpp counterpart of a Node.js string array.
+- `repeat(0)` returns `""`. A negative `count` is a runtime error.
+- `normalize` accepts `"NFC"`, `"NFD"`, `"NFKC"`, and `"NFKD"`; any other form is a runtime error.
+- `locale_compare`, `to_locale_lower_case`, and `to_locale_upper_case` use the process default locale. Extra Node.js locale / options arguments are not provided in v0.3.
+- `includes` / `starts_with` / `ends_with` / `index_of` / `last_index_of` take a `string` search value. Node.js throws if these methods receive a regex; xmcpp has no regex type yet, so the search argument is always a `string`.
+- `pad_start` / `pad_end`: if `target_length <= length()` or `pad == ""`, the original string is returned.
+
+Not provided:
+
+- Deprecated HTML wrapper methods (`anchor`, `bold`, `link`, …)
+- Legacy aliases `substr`, `trim_left`, `trim_right`; use `slice` / `trim_start` / `trim_end`
+- `byte_length()` and `contains()`; use `length()` / `includes()`
+- Regular-expression methods `match`, `match_all`, and `search`, and regex overloads of `replace` / `replace_all` / `split`, until the language has a regex type
+- Function replacers for `replace` / `replace_all`
 
 Examples:
 
@@ -275,14 +386,248 @@ string t = s;
 s += " world";              // s is a new string; t still "hello"
 println(s);                 // "hello world"
 println(t);                 // "hello"
+println(s.length());        // 11
+println(s[0]);              // "h"
+println("😄".length());     // 2
+println("Mozilla".slice(-3));          // "lla"
+println("Mozilla".substring(5, 2));    // "zil"
+println("cat".char_at(9));             // ""
+println("abc".at(-1));                 // "c"
 
 auto cleaned = "  Hello World  "
     .trim()
-    .to_lower()
+    .to_lower_case()
     .replace("world", "xmcpp");   // "hello xmcpp"
 ```
 
-### 4.5 Arrays and Collections
+### 4.5 buffer
+
+`buffer` is a **builtin primitive language type**, in the same category as `i32`, `string`, and `f64`. It is not a library class and not a user-defined type. Memory layout, encoding, and the buffer API follow Node.js `Buffer`.
+
+A `buffer` value is a **mutable, fixed-length** sequence of bytes. Assignment copies the buffer handle; views created by `subarray` share the same backing store. There is no `new Buffer(...)` constructor; that Node.js form is deprecated. Create buffers with `buffer.alloc`, `buffer.alloc_unsafe`, `buffer.alloc_unsafe_slow`, `buffer.from`, or `buffer.concat`. Unlike `i32`, a `buffer` handle may be `nil` under the xmcpp reference model (§4.9).
+
+#### Bytes, indexing, and encodings
+
+- `length()` is the number of bytes.
+- `buf[i]` reads or writes one byte. The stored value is in `0..=255`. Reading or writing an out-of-range index is a runtime error. Node.js returns `undefined` on an out-of-range read and ignores an out-of-range write; xmcpp has no `undefined`.
+- `at(i)` returns one `byte`. A negative index counts from the end, matching `Uint8Array.prototype.at`. Out-of-range is a runtime error.
+- Assignment of an integer to `buf[i]` stores `value & 255`, matching Node.js.
+- Range `for` over a `buffer` yields each byte as `byte`, matching Node.js `for...of`.
+- Default encoding is `"utf8"`. Supported encodings, case-insensitive: `"utf8"` / `"utf-8"`, `"utf16le"` / `"utf-16le"` / `"ucs2"` / `"ucs-2"`, `"latin1"` / `"binary"`, `"ascii"`, `"base64"`, `"base64url"`, `"hex"`.
+- Decoding invalid UTF-8 replaces each invalid sequence with `U+FFFD`, matching Node.js.
+- `"latin1"` maps bytes directly to code units `U+0000`–`U+00FF`. Encoding a string with `"latin1"` truncates each code unit to its low 8 bits.
+- `"ascii"` encoding is the same as `"latin1"`. `"ascii"` decoding unsets the high bit of each byte, then decodes as latin1.
+- `"base64"` decoding accepts the RFC 4648 URL-safe alphabet and ignores whitespace. `"base64url"` encoding omits padding.
+- `"hex"` decoding stops at the first non-hex character and drops a trailing odd nibble.
+
+#### Memory layout
+
+The runtime copies the Node.js `Buffer` representation model. A `buffer` is a view over a backing byte store, corresponding to Node.js `ArrayBuffer` plus `byteOffset` and `length`. xmcpp keeps reference counting instead of V8 tracing GC.
+
+```text
+buffer handle
+  -> [ refcount | backing pointer | byteOffset | length ]
+
+backing store
+  -> [ refcount | byteLength | bytes[byteLength] ]
+```
+
+- `alloc` creates a dedicated zero-filled backing store. It never uses the shared pool.
+- `alloc_unsafe`, `from(string)`, `from(vector)`, and `concat` use a shared internal pool when `size < pool_size / 2` (`pool_size >>> 1` in Node.js). Default `pool_size` is `65536`.
+- `alloc_unsafe_slow` never uses the pool.
+- Pooled buffers often have `byte_offset() != 0`. The backing store may be larger than `length()`.
+- `subarray` returns a new handle with a combined offset; it does not copy bytes. Nested views collapse to the original backing store plus a combined offset.
+- Optional `alignment` on `alloc_unsafe` / `alloc_unsafe_slow` matches Node.js: a power of two no larger than `2^30`. Aligned allocation may leave `byte_offset() != 0`. Alignment is not inherited by `subarray`.
+- `length()` returns `i32`. The largest buffer is `buffer.max_length`, equal to `2^31 - 1`. Node.js uses `2^53 - 1` on 64-bit because JavaScript numbers are IEEE-754 doubles; xmcpp uses `i32` lengths, matching the 32-bit Node.js / `i32` size convention used by `string.length()` and `vector.size()`.
+- Buffers are mutable. Concurrent mutation of shared bytes requires the same care as other mutable heap objects. Distinct goroutines may share an immutable snapshot by copying first.
+
+#### Operators and conversion
+
+- `==` / `!=` compare bytes, equivalent to `equals`. Ordering uses unsigned byte lexicographic order, equivalent to `compare`.
+- There is no implicit conversion between `buffer` and `string`. Use `buffer.from(s)` and `buf.to_string()`.
+- `println(buf)` prints the Node.js inspect form `<Buffer xx xx ...>`, truncated after `buffer.inspect_max_bytes` (default 50).
+
+#### Built-in API
+
+Method names use xmcpp `snake_case`. Semantics match the corresponding Node.js `Buffer` / `Uint8Array` API. Node.js properties such as `.length` are methods: `length()`.
+
+Static methods and constants:
+
+```text
+buffer.alloc(size: i32, fill: i32 = 0) -> buffer
+buffer.alloc(size: i32, fill: string, encoding: string = "utf8") -> buffer
+buffer.alloc(size: i32, fill: buffer) -> buffer
+buffer.alloc_unsafe(size: i32, alignment: i32 = 0) -> buffer
+buffer.alloc_unsafe_slow(size: i32, alignment: i32 = 0) -> buffer
+buffer.from(bytes: vector<i32>) -> buffer          // each value stored as value & 255
+buffer.from(bytes: vector<byte>) -> buffer
+buffer.from(src: buffer) -> buffer                 // copy
+buffer.from(text: string, encoding: string = "utf8") -> buffer
+buffer.concat(list: vector<buffer>, total_length: i32 = -1) -> buffer
+buffer.compare(a: buffer, b: buffer) -> i32        // -1, 0, or 1
+buffer.byte_length(text: string, encoding: string = "utf8") -> i32
+buffer.byte_length(buf: buffer) -> i32
+buffer.string_length(buf: buffer, encoding: string = "utf8") -> i32
+buffer.copy_bytes_from(view: buffer, offset: i32 = 0, length: i32 = -1) -> buffer
+buffer.is_buffer(value: unknown) -> bool
+buffer.is_encoding(encoding: string) -> bool
+buffer.is_ascii(buf: buffer) -> bool
+buffer.is_utf8(buf: buffer) -> bool
+buffer.is_latin1(text: string) -> bool
+buffer.atob(data: string) -> string
+buffer.btoa(data: string) -> string
+buffer.transcode(source: buffer, from_enc: string, to_enc: string) -> buffer
+buffer.pool_size                                 // default 65536, mutable
+buffer.max_length                                // 2^31 - 1
+buffer.max_string_length
+buffer.inspect_max_bytes                         // default 50
+```
+
+`buffer.concat` with omitted or negative `total_length` uses the sum of input lengths. A smaller `total_length` truncates; a larger one zero-fills the tail.
+
+Instance methods:
+
+```text
+length() -> i32
+byte_length() -> i32                   // same as length() for buffer
+byte_offset() -> i32
+at(index: i32) -> byte
+set(bytes: vector<i32>, offset: i32 = 0) -> void
+set(src: buffer, offset: i32 = 0) -> void
+compare(target: buffer, target_start: i32 = 0, target_end: i32 = target.length(), source_start: i32 = 0, source_end: i32 = length()) -> i32
+copy(target: buffer, target_start: i32 = 0, source_start: i32 = 0, source_end: i32 = length()) -> i32
+equals(other: buffer) -> bool
+fill(value: i32, offset: i32 = 0, end: i32 = length()) -> buffer
+fill(value: string, offset: i32 = 0, end: i32 = length(), encoding: string = "utf8") -> buffer
+fill(value: buffer, offset: i32 = 0, end: i32 = length()) -> buffer
+includes(value: i32, start: i32 = 0, end: i32 = length()) -> bool
+includes(value: string, start: i32 = 0, end: i32 = length(), encoding: string = "utf8") -> bool
+includes(value: buffer, start: i32 = 0, end: i32 = length()) -> bool
+index_of(value: i32, start: i32 = 0, end: i32 = length()) -> i32
+index_of(value: string, start: i32 = 0, end: i32 = length(), encoding: string = "utf8") -> i32
+index_of(value: buffer, start: i32 = 0, end: i32 = length()) -> i32
+last_index_of(value: i32, start: i32 = length() - 1, end: i32 = length()) -> i32
+last_index_of(value: string, start: i32 = length() - 1, end: i32 = length(), encoding: string = "utf8") -> i32
+last_index_of(value: buffer, start: i32 = length() - 1, end: i32 = length()) -> i32
+subarray(start: i32 = 0, end: i32 = length()) -> buffer
+reverse() -> buffer
+swap16() -> buffer
+swap32() -> buffer
+swap64() -> buffer
+to_string(encoding: string = "utf8", start: i32 = 0, end: i32 = length()) -> string
+to_json() -> string                    // {"type":"Buffer","data":[...]}
+write(text: string, offset: i32 = 0, length: i32 = -1, encoding: string = "utf8") -> i32
+write(text: string, encoding: string) -> i32
+utf8_slice(start: i32 = 0, end: i32 = length()) -> string
+hex_slice(start: i32 = 0, end: i32 = length()) -> string
+latin1_slice(start: i32 = 0, end: i32 = length()) -> string
+ascii_slice(start: i32 = 0, end: i32 = length()) -> string
+base64_slice(start: i32 = 0, end: i32 = length()) -> string
+base64url_slice(start: i32 = 0, end: i32 = length()) -> string
+ucs2_slice(start: i32 = 0, end: i32 = length()) -> string
+utf8_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+hex_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+latin1_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+ascii_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+base64_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+base64url_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+ucs2_write(text: string, offset: i32 = 0, length: i32 = -1) -> i32
+read_int8(offset: i32 = 0) -> i32
+read_uint8(offset: i32 = 0) -> i32
+read_int16_be(offset: i32 = 0) -> i32
+read_int16_le(offset: i32 = 0) -> i32
+read_uint16_be(offset: i32 = 0) -> i32
+read_uint16_le(offset: i32 = 0) -> i32
+read_int32_be(offset: i32 = 0) -> i32
+read_int32_le(offset: i32 = 0) -> i32
+read_uint32_be(offset: i32 = 0) -> u32
+read_uint32_le(offset: i32 = 0) -> u32
+read_int64_be(offset: i32 = 0) -> i64
+read_int64_le(offset: i32 = 0) -> i64
+read_uint64_be(offset: i32 = 0) -> u64
+read_uint64_le(offset: i32 = 0) -> u64
+read_int_be(offset: i32, byte_length: i32) -> i64
+read_int_le(offset: i32, byte_length: i32) -> i64
+read_uint_be(offset: i32, byte_length: i32) -> u64
+read_uint_le(offset: i32, byte_length: i32) -> u64
+read_float_be(offset: i32 = 0) -> f64     // IEEE-754 binary32, widened to f64
+read_float_le(offset: i32 = 0) -> f64
+read_double_be(offset: i32 = 0) -> f64
+read_double_le(offset: i32 = 0) -> f64
+write_int8(value: i32, offset: i32 = 0) -> i32
+write_uint8(value: i32, offset: i32 = 0) -> i32
+write_int16_be(value: i32, offset: i32 = 0) -> i32
+write_int16_le(value: i32, offset: i32 = 0) -> i32
+write_uint16_be(value: i32, offset: i32 = 0) -> i32
+write_uint16_le(value: i32, offset: i32 = 0) -> i32
+write_int32_be(value: i32, offset: i32 = 0) -> i32
+write_int32_le(value: i32, offset: i32 = 0) -> i32
+write_uint32_be(value: u32, offset: i32 = 0) -> i32
+write_uint32_le(value: u32, offset: i32 = 0) -> i32
+write_int64_be(value: i64, offset: i32 = 0) -> i32
+write_int64_le(value: i64, offset: i32 = 0) -> i32
+write_uint64_be(value: u64, offset: i32 = 0) -> i32
+write_uint64_le(value: u64, offset: i32 = 0) -> i32
+write_int_be(value: i64, offset: i32, byte_length: i32) -> i32
+write_int_le(value: i64, offset: i32, byte_length: i32) -> i32
+write_uint_be(value: u64, offset: i32, byte_length: i32) -> i32
+write_uint_le(value: u64, offset: i32, byte_length: i32) -> i32
+write_float_be(value: f64, offset: i32 = 0) -> i32
+write_float_le(value: f64, offset: i32 = 0) -> i32
+write_double_be(value: f64, offset: i32 = 0) -> i32
+write_double_le(value: f64, offset: i32 = 0) -> i32
+```
+
+Numeric `write_*` methods return `offset + byteLength`, matching Node.js.
+
+`includes` / `index_of` / `last_index_of`: a negative `start` counts from the end. A numeric `value` is coerced to a byte (`value & 255`). Empty search values return `start` when `start < length()`, otherwise `length()`.
+
+`write` returns the number of bytes written. An omitted or negative `length` means “as many bytes as remain”. Encoding may be passed as the second argument: `write(text, encoding)`.
+
+`fill` with a string encodes the string, then repeats those bytes. If the last write would split a multi-byte character, only the bytes that fit are written. Invalid fill data that leaves no usable bytes is a runtime error.
+
+`subarray` follows `TypedArray.prototype.subarray`: negative indices count from the end; `end` greater than `length()` clamps to `length()`; the result shares memory.
+
+Encoding-specific `*_slice` / `*_write` methods match Node.js `buf.utf8Slice` / `buf.utf8Write` and the corresponding ascii, latin1, hex, base64, base64url, and ucs2 forms. `*_slice` throws a runtime error if `end` is greater than `length()`. `*_write` returns the number of bytes written.
+
+`transcode` supports `"ascii"`, `"utf8"`, `"utf16le"`, `"ucs2"`, `"latin1"`, and `"binary"`. Characters that cannot be represented in the target encoding are replaced, matching Node.js (`€` transcoded to ascii becomes `?`).
+
+Not provided:
+
+- Deprecated `new Buffer(...)` constructors; use `alloc` / `from` / `alloc_unsafe`
+- Deprecated `slice` view method; use `subarray`. To copy a range, use `buffer.from(buf.subarray(start, end))`
+- Deprecated `parent`; the backing store is described in the layout section
+- Node.js `buf.buffer` (`ArrayBuffer`) and user-facing `Uint8Array` types; `buffer` is the builtin byte view
+- `Buffer.from(arrayBuffer[, byteOffset[, length]])`, because xmcpp has no `ArrayBuffer` type; share bytes with `subarray`
+- `Blob` and `buffer.File` from `node:buffer`
+- Iterator objects `keys()` / `values()` / `entries()`; range `for` yields bytes
+- `resolveObjectURL`, which belongs to the Node.js blob URL registry
+
+Examples:
+
+```xmcpp
+buffer buf = buffer.from("tést");
+println(buf.length());                 // 5
+println(buf.to_string("hex"));         // "74c3a97374"
+println(buf.to_string());              // "tést"
+
+buffer zeros = buffer.alloc(4);
+zeros[0] = byte(0x61);
+println(zeros.to_string("latin1"));    // "a\0\0\0"
+
+buffer view = buf.subarray(0, 2);
+view[0] = byte(0x54);                  // also changes buf
+println(buf.to_string());              // "Tést"
+
+buffer joined = buffer.concat(vector<buffer>{
+    buffer.from("hello"),
+    buffer.from(" "),
+    buffer.from("xmcpp")
+});
+println(joined.to_string());           // "hello xmcpp"
+```
+
+### 4.6 Arrays and Collections
 
 All arrays and collections are heap-allocated reference types with reference semantics.
 
@@ -320,7 +665,7 @@ println(m["a"]);                    // 1
 println(m.contains("c"));           // false
 ```
 
-### 4.6 optional<T>
+### 4.7 optional<T>
 
 `optional<T>` is a built-in reference type holding either a value of type `T` or no value.
 
@@ -335,7 +680,7 @@ optional<i32> c{};                  // empty
 - `a ?? default` returns the contained value or `default`.
 - `optional<T>` is compatible with `nil` for assignment and comparison (`b == nil`).
 
-### 4.7 unknown
+### 4.8 unknown
 
 `unknown` is a built-in reference type that can hold any value.
 
@@ -345,16 +690,17 @@ optional<i32> c{};                  // empty
 - Use before operating: `if (x.is<i32>()) { ... }` or `if (auto n = x.as<i32>()) { ... }`.
 - Useful for variadic arguments, reflection results, and dynamic data.
 
-### 4.8 nil
+### 4.9 nil
 
 - `nil` represents "no object".
-- Only reference types can be `nil`: `string`, `vector`, `map`, `set`, `array`, `optional<T>`, `chan<T>`, `class` objects, interfaces, function references, closures, pointers.
+- Only reference types can be `nil`: `string`, `buffer`, `vector`, `map`, `set`, `array`, `optional<T>`, `chan<T>`, `class` objects, interfaces, function references, closures, pointers.
 - Value types (`i32`, `f64`, `byte`, `char`, `bool` and other fixed-width integers) cannot be `nil`. `decimal` is a reference type and can be `nil`.
+- `string` and `buffer` are builtin primitives like `i32`, and they are also heap handles, so they may be `nil`.
 - Comparing with `nil` checks whether the reference is empty.
 - Dereferencing or calling methods on `nil` is a runtime error.
 - `nil` is the zero value of all reference types.
 
-### 4.9 Enums
+### 4.10 Enums
 
 ```xmcpp
 enum Color {
@@ -383,7 +729,7 @@ Rules:
 - Reflection: `reflect(Color).members()` returns members with `name()` and `value()`.
 - Enums can be function parameters, return values, and overload discriminators.
 
-### 4.10 Type Conversion (Go-style)
+### 4.11 Type Conversion (Go-style)
 
 Explicit conversion uses `TargetType(expr)`:
 
@@ -405,14 +751,17 @@ Rules:
 - Conversion is explicit; unrelated types do not convert implicitly.
 - Numeric conversions follow truncation toward zero / standard rounding rules.
 - String ↔ number conversions parse or format; invalid parsing is a runtime error.
+- `string(x)` converts primitives, including `char`, enums, and strings. `char(s)` requires `s` to be a one-code-point `string`.
+- There is no implicit conversion between `buffer` and `string`. Use `buffer.from(s)` and `buf.to_string()`.
 - Conversion from `unknown` requires the dynamic type to match, otherwise runtime error.
 - Enum to integer uses `i32(e)` / underlying type conversion.
 - `bool` does not convert to/from numbers implicitly.
 
-### 4.11 Equality, Copy, and Identity
+### 4.12 Equality, Copy, and Identity
 
-- Primitives, `string`, `decimal`, and enums compare by value with `==` / `!=` (and ordering where applicable).
+- Primitives, `string`, `buffer`, `decimal`, and enums compare by value with `==` / `!=` (and ordering where applicable). `buffer` equality compares bytes.
 - `struct` and `class` objects, interfaces, vectors, maps, sets, and function references compare by **reference identity** unless `operator==` is overloaded.
+- `buffer` assignment copies the handle. `subarray` views share bytes; `buffer.from(buf)` copies bytes.
 - Assignment and argument passing copy the reference handle for reference types; the referenced object is shared.
 - Containers provide `clone()` for a shallow copy of the container structure; user types may define a `clone()` method for deep copy.
 
@@ -443,11 +792,12 @@ const i32 N = 10;         // constant
 - Initialization lists: `vector<i32> v{1, 2, 3};`, `array<i32, 4> a = {1, 2, 3, 4};`, `Point p{1.0, 2.0};`, `map<string, i32> m{{"a", 1}, {"b", 2}};`.
 - Multiple assignment (`a = b = c`) is right-associative.
 
-### 5.3 String Operations
+### 5.3 String and Buffer Operations
 
 - `+` is defined for `string + string`; `+=` appends and creates a new string.
-- Indexing `s[i]` returns `char`; methods are listed in §4.4.
+- Indexing `s[i]` returns a one-code-unit `string`; out-of-range indexing is a runtime error. Methods are listed in §4.4.
 - No implicit conversion between numbers and strings; use `string(x)` or template strings.
+- `buffer` indexing and methods are listed in §4.5. There is no implicit conversion between `buffer` and `string`.
 
 ### 5.4 Optional Chaining and Null Coalescing
 
@@ -598,6 +948,8 @@ void main() {
 
 - `obj.member`, `ptr->member` (equivalent to `(*ptr).member`), `obj?.member`.
 - `container[index]` performs bounds-checked indexing; out-of-range is a runtime error.
+- `string[index]` returns a one-UTF-16-code-unit `string`; out-of-range is a runtime error.
+- `buffer[index]` reads or writes one `byte`; out-of-range is a runtime error.
 - Map indexing `m[key]` returns the value and raises a runtime error if the key is absent; use `m.get(key)` for a safe `optional<V>`.
 
 ### 5.11 nameof
@@ -679,7 +1031,7 @@ for (auto x : container) {
 }
 ```
 
-- Works with `array`, `vector`, `map` (entries with `.key`/`.value`), `set`, `string` (yields `char`), ranges (`a..b`, `a..=b`), enums (declaration order), and `chan<T>` (receives until the channel is closed and drained).
+- Works with `array`, `vector`, `map` (entries with `.key`/`.value`), `set`, `string` (yields one Unicode code point as `string`), `buffer` (yields each byte as `byte`), ranges (`a..b`, `a..=b`), enums (declaration order), and `chan<T>` (receives until the channel is closed and drained).
 - `auto` deduces the element type; explicit types are allowed.
 - Modifying the container's length while iterating is undefined behavior; avoid it.
 
@@ -1576,8 +1928,8 @@ Rules:
 ### 13.2 Value Types vs Reference Types
 
 - **Value types**: `bool`, fixed-width integers, `byte`, `char`, `f64`. Variables and parameters of value types have value semantics (assignment/call copies the value); the compiler may box them on the heap as an implementation detail.
-- **Reference types**: `string`, `decimal`, `array`, `vector`, `map`, `set`, `optional`, `unknown`, `chan<T>`, user `struct`/`class` objects, interfaces, function references, lambdas. Copying a reference increments the reference count; assignment copies the handle, so the object is shared.
-- `string` is immutable with copy-on-write; containers are mutable and shared by reference.
+- **Reference types**: `string`, `buffer`, `decimal`, `array`, `vector`, `map`, `set`, `optional`, `unknown`, `chan<T>`, user `struct`/`class` objects, interfaces, function references, lambdas. Copying a reference increments the reference count; assignment copies the handle, so the object is shared.
+- `string` is an immutable builtin primitive, in the same language category as `i32`. Its values are heap handles whose representations follow Node.js/V8: sequential one-byte or two-byte data, cons concatenation, sliced views, external buffers, and thin internalized strings. `buffer` is a mutable builtin primitive whose layout follows Node.js `Buffer`: a view over a backing byte store with `byteOffset` and `length`, plus the Node.js small-allocation pool. Containers are mutable and shared by reference.
 
 ### 13.3 Arrays and Collections
 
@@ -1585,12 +1937,13 @@ Rules:
 - Value-type elements may be stored boxed or inline when proven safe; reference-type elements store references.
 - Collections support `clone()` for copying the container structure.
 
-### 13.4 Reference Counting, Copy-on-Write, and Destructors
+### 13.4 Reference Counting, String Sharing, Buffer Views, and Destructors
 
 - Copying a reference increments the reference count; destroying a reference decrements it.
 - When the count reaches zero, the object is deallocated. For `class` objects, the destructor `~ClassName()` runs before deallocation.
 - Reference counts are atomic when an object may be shared across threads.
-- `string` modifications create a new string (copy-on-write); when refcount is 1, the implementation may optimize in place, but observable behavior is always "new string".
+- `string` operations never mutate observable character data. Concatenation and slicing may share structure through cons and sliced representations; flattening is an implementation detail.
+- `buffer` assignment copies the handle. `subarray` views share the backing store; mutating a view mutates the original bytes. `buffer.from(buf)` copies bytes into a new buffer.
 - Cycles are not collected automatically in v0.2 (known limitation); weak references and cycle detection are future work.
 
 ### 13.5 Thread-Local Allocation (tcmalloc-inspired)
@@ -1609,6 +1962,10 @@ A typical reference-counted object:
 ```
 
 The user-visible reference is a pointer to this header (or a fat pointer containing the header address plus metadata).
+
+`string` uses the V8-style representations in §4.4 instead of a single flat UTF-8 buffer. Sequential strings store Latin-1 or UTF-16 code units after the common string header. Cons strings store two child string pointers. Sliced strings store a parent pointer and a UTF-16 offset. External strings store an off-heap buffer. Thin strings forward to an internalized canonical string.
+
+`buffer` uses the Node.js view layout in §4.5: a handle with backing pointer, `byteOffset`, and `length`, over a reference-counted byte store. Small `alloc_unsafe` / `from` / `concat` results may come from the shared pool.
 
 ### 13.7 Function Parameters (Pass by Value)
 
@@ -1840,6 +2197,7 @@ void main() {
 ### 14.5 Shared Data and Synchronization
 
 - Immutable `string` values are safe to share across goroutines without locks.
+- `buffer` values are mutable. Share a buffer across goroutines only with synchronization, or copy first.
 - Channels are the primary communication and synchronization primitive.
 - Reference types can be shared; concurrent unsynchronized mutation is a data race.
 - Mutex, WaitGroup, and similar primitives are planned as `std.sync`, modeled after Go's `sync` package. They are not language keywords.
@@ -1866,8 +2224,9 @@ void main() {
 - xmcpp compiles directly to LLVM IR; no traditional header/object separation for language-level modules.
 - Type mapping:
   - Value types (`bool`, `i8`..`i128`, `u8`..`u128`, `byte`, `char`, `f64`) map to direct LLVM integers/floats when unboxed; when stored as variables or in containers they may be boxed with reference counting.
-  - Reference types (`string`, `vector`, `map`, `set`, `array`, `decimal`, `optional`, `unknown`, `chan<T>`, user structs/classes, interfaces, closures) map to reference-counted heap objects / fat pointers.
-  - `string` → `{ ptr, len, refcount }`-style header.
+  - Reference types (`string`, `buffer`, `vector`, `map`, `set`, `array`, `decimal`, `optional`, `unknown`, `chan<T>`, user structs/classes, interfaces, closures) map to reference-counted heap objects / fat pointers.
+  - `string` → V8-style heap string: common header plus sequential, cons, sliced, external, or thin payload.
+  - `buffer` → Node.js-style view: handle with backing pointer, `byteOffset`, and `length`.
   - `vector<T>` → dynamic array with capacity + refcount; `map` → hash table + refcount; `decimal` → runtime decimal type with refcount.
   - `enum` → underlying integer representation.
 - Each module produces LLVM IR; modules are linked by the compiler/driver.
@@ -1891,7 +2250,7 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 | `std.console` | `Console`, `ConsoleFile`, `std_in()` / `std_out()` / `std_err()`, TTY checks, `clear()` |
 | `std.fs` | `File`, `open(path, mode="r")`, `readFile(path)`, `writeFile(path, data)`; `File` methods `read_all()`, `read_line()`, `write(s)`, `close()` |
 | `std.math` | `abs`, `min`, `max`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `floor`, `ceil`, `round`, constants `PI` |
-| `std.string` | string utility helpers not built into `string` |
+| `std.string` | helpers not covered by builtin Node.js-style `string` methods, such as `is_blank` and `join` |
 | `std.collections` | `sort`, `reverse`, `find`, etc. |
 | `std.json` | `to_json(value) -> string`, `from_json<T>(text) -> T` using reflection and field tags |
 | `std.http` | `http.get(url) -> Response` (response has `.status`, `.body`); blocking call that parks the current goroutine; planned/optional in v0.2 |
@@ -1913,7 +2272,7 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 | Headers | Yes (`#include`) | No; Node.js-style `import` / `export` |
 | Macros | Full preprocessor | No general macros; compile-time switches only |
 | Modules | C++20 optional | Each source file is a module; no `module` declaration |
-| `string` / `vector` | Library types | Built-in |
+| `string` / `vector` | Library types | Built-in primitive `string` and `buffer`; Node.js/V8 string model and Node.js `Buffer` model |
 | Templates | Full power + complexity | Simplified constrained generics |
 | Compilation model | Multiple TUs + link | Direct LLVM IR generation |
 | Conditional compilation | Preprocessor | `#define`/`#const`/`#if*` + compiler flags |
@@ -1923,7 +2282,7 @@ The default library sources live in `langlib/` (the xmcpp counterpart of Go's `s
 ## 18. Roadmap (Suggested)
 
 - v0.1: Core language + built-ins + LLVM backend (MVP)
-- v0.2: Complete spec (this document), generics constraints, collections, goroutine/`chan`/`select` runtime, reflection/decorators/tags, compile-time switches
+- v0.2: Complete spec (this document), generics constraints, collections, Node.js-style `string` and `buffer` runtimes, goroutine/`chan`/`select` runtime, reflection/decorators/tags, compile-time switches
 - v0.3: Interop with C libraries, standard library expansion (`std.http`, `std.sync`), performance work
 - Future: weak references/cycle handling, package manager, optional limited C++ compatibility mode
 

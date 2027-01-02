@@ -5,7 +5,7 @@ import "./syscall";
 import "../std/error";
 
 export i32 write_all(i32 fd, string data) {
-    i32 total = data.byte_length();
+    i32 total = buffer.byte_length(data);
     i32 offset = 0;
     while (offset < total) {
         i32 n = sys_write_at(fd, data, offset);

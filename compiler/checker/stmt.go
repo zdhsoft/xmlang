@@ -104,9 +104,28 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 		c.checkExpr(s.X, false)
 		c.deferCount++
 	case *ast.YieldStmt:
-		if !c.asyncOK {
-			c.diagAt(s, "yield is only allowed in async functions or main")
+		c.diagAt(s, "yield is not supported")
+	case *ast.SendStmt:
+		ct := c.checkExpr(s.Chan, false)
+		vt := c.checkExpr(s.Value, false)
+		if ct != nil && ct.Kind != types.KindUnknown && ct.Kind != types.KindChan {
+			c.diagAt(s.Chan, "send requires a channel, got %s", ct.String())
 		}
+		if ct != nil && ct.Kind == types.KindChan {
+			if ct.ChanDir == types.ChanRecv {
+				c.diagAt(s, "cannot send to receive-only channel")
+			}
+			if ct.Elem != nil && vt != nil {
+				c.assignCheck(s.Value, ct.Elem, "channel send")
+			}
+		}
+	case *ast.GoStmt:
+		c.checkExpr(s.Call, false)
+		if _, ok := s.Call.(*ast.CallExpr); !ok {
+			c.diagAt(s, "go requires a function call")
+		}
+	case *ast.SelectStmt:
+		c.checkSelect(s)
 	case *ast.ThrowStmt:
 		if s.X == nil {
 			if !c.inCatch {
@@ -345,8 +364,16 @@ func (c *Checker) checkRangeFor(s *ast.RangeForStmt) {
 		elemT = c.mapEntryType(it.Key, it.Val)
 	case types.KindString:
 		ri.Kind = "string"
-		ri.Elem = types.Char
-		elemT = types.Char
+		ri.Elem = types.String
+		elemT = types.String
+	case types.KindBuffer:
+		ri.Kind = "buffer"
+		ri.Elem = types.Byte
+		elemT = types.Byte
+	case types.KindChan:
+		ri.Kind = "chan"
+		ri.Elem = it.Elem
+		elemT = it.Elem
 	case types.KindEnum:
 		ri.Kind = "enum"
 		ri.Elem = it

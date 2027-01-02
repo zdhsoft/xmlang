@@ -27,7 +27,6 @@ func (g *gen) exprRaw(e ast.Expr) (string, *types.Type) {
 	if e == nil {
 		return zeroLL("ptr"), types.Void
 	}
-	c := g.curFn
 	switch x := e.(type) {
 	case *ast.GroupExpr:
 		return g.expr(x.X)
@@ -83,29 +82,9 @@ func (g *gen) exprRaw(e ast.Expr) (string, *types.Type) {
 		return g.expr(x.X)
 	case *ast.AwaitExpr:
 		v, vt := g.expr(x.X)
-		if vt != nil && vt.Kind == types.KindPromise {
-			r := c.temp()
-			c.emit(xm.StringCat("  ", r, " = call ptr @xm_promise_await(ptr ", v, ")"))
-			c.emit(xm.StringCat("  call void @xm_release(ptr ", v, ")"))
-			resT := g.typeOf(x)
-			if resT == nil || resT.Kind == types.KindUnknown {
-				return r, types.Unknown
-			}
-			if resT.Kind == types.KindBool {
-				un := g.unboxValue(r, resT)
-				c.emit(xm.StringCat("  call void @xm_release(ptr ", r, ")"))
-				return un, resT
-			}
-			if isRefType(resT) {
-				un := g.unboxValue(r, resT)
-				c.emit(xm.StringCat("  call void @xm_release(ptr ", r, ")"))
-				return un, resT
-			}
-			un := g.unboxValue(r, resT)
-			c.emit(xm.StringCat("  call void @xm_release(ptr ", r, ")"))
-			return un, resT
-		}
 		return v, vt
+	case *ast.RecvExpr:
+		return g.emitRecv(x)
 	case *ast.LambdaExpr:
 		return g.emitLambdaValue(x)
 	case *ast.NameOfExpr:
@@ -984,6 +963,30 @@ func (g *gen) emitCompare(x *ast.BinaryExpr) (string, *types.Type) {
 		if !eq {
 			// Ordered comparison on non-string refs: not meaningful, fall back to pointer cmp.
 		}
+		if lvt != nil && lvt.Kind == types.KindBuffer && rvt != nil && rvt.Kind == types.KindBuffer {
+			cmp := c.temp()
+			c.emit(xm.StringCat("  ", cmp, " = call i64 @xm_buf_compare(ptr ", lv, ", ptr ", rv, ")"))
+			g.dropRef(lv)
+			g.dropRef(rv)
+			b := c.temp()
+			cond := ""
+			switch op {
+			case "==":
+				cond = "eq"
+			case "!=":
+				cond = "ne"
+			case "<":
+				cond = "slt"
+			case "<=":
+				cond = "sle"
+			case ">":
+				cond = "sgt"
+			case ">=":
+				cond = "sge"
+			}
+			c.emit(xm.StringCat("  ", b, " = icmp ", cond, " i64 ", cmp, ", 0"))
+			return b, types.Bool
+		}
 		if lvt != nil && lvt.Kind == types.KindString && rvt != nil && rvt.Kind == types.KindString {
 			cmp := c.temp()
 			c.emit(xm.StringCat("  ", cmp, " = call i64 @xm_str_cmp(ptr ", lv, ", ptr ", rv, ")"))
@@ -1208,6 +1211,23 @@ func (g *gen) emitAssign(x *ast.AssignExpr) (string, *types.Type) {
 			}
 		}
 		rv, rvt := g.expr(x.R)
+		if ix, ok := x.L.(*ast.IndexExpr); ok {
+			bt := g.typeOf(ix.X)
+			if bt != nil && bt.Kind == types.KindPointer && bt.Elem != nil {
+				bt = bt.Elem
+			}
+			if bt != nil && bt.Kind == types.KindBuffer {
+				base, _ := g.expr(ix.X)
+				idx, it := g.expr(ix.Index)
+				iv := g.toI64(idx, it)
+				bv := g.toI64(g.convert(rv, rvt, types.Byte, x.R), types.Byte)
+				c.emit(xm.StringCat("  call void @xm_buf_set_byte(ptr ", base, ", i64 ", iv, ", i64 ", bv, ")"))
+				g.dropRef(base)
+				tr := c.temp()
+				c.emit(xm.StringCat("  ", tr, " = trunc i64 ", bv, " to i8"))
+				return tr, types.Byte
+			}
+		}
 		rv = g.convert(rv, rvt, t, x.R)
 		if addr == "" {
 			return rv, t
@@ -1494,18 +1514,6 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 		c.emit(xm.StringCat("  ", t, " = icmp ne ", lt, " ", val, ", ", zeroLL(lt)))
 		return t
 	}
-	// T -> Promise<T>: wrap a resolved promise for async returns.
-	if dst.Kind == types.KindPromise && src.Kind != types.KindPromise {
-		elem := dst.Elem
-		if elem == nil {
-			elem = src
-		}
-		inner := val
-		if elem.Kind != types.KindVoid && src.Kind != types.KindUnknown && !types.Equal(src, elem) {
-			inner = g.convert(val, src, elem, node)
-		}
-		return g.wrapPromise(inner, elem)
-	}
 	// pointer/reference conversions (upcast, interface).
 	if isRefType(src) && isRefType(dst) {
 		return val
@@ -1515,6 +1523,8 @@ func (g *gen) convert(val string, src, dst *types.Type, node ast.Expr) string {
 
 func (g *gen) wrapPromise(val string, elem *types.Type) string {
 	c := g.curFn
+	_ = c
+	return val
 	var box string
 	if elem == nil || elem.Kind == types.KindVoid {
 		box = "null"
@@ -1962,7 +1972,7 @@ func (g *gen) boxValue(val string, t *types.Type) string {
 		return val
 	case types.KindClass, types.KindStruct, types.KindInterface,
 		types.KindVector, types.KindArray, types.KindMap, types.KindSet, types.KindOptional,
-		types.KindPromise, types.KindFunc, types.KindTuple:
+		types.KindBuffer, types.KindChan, types.KindFunc, types.KindTuple:
 		r := c.temp()
 		tid := runtimeTypeID(t)
 		if tid == 18 && t.Kind == types.KindFunc {
@@ -2051,7 +2061,7 @@ func (g *gen) unboxValue(box string, t *types.Type) string {
 		return r
 	case types.KindString, types.KindDecimal, types.KindClass, types.KindStruct,
 		types.KindInterface, types.KindVector, types.KindArray, types.KindMap,
-		types.KindSet, types.KindOptional, types.KindPromise, types.KindFunc, types.KindTuple:
+		types.KindSet, types.KindOptional, types.KindBuffer, types.KindChan, types.KindFunc, types.KindTuple:
 		r := c.temp()
 		c.emit(xm.StringCat("  ", r, " = call ptr @xm_box_get_ref(ptr ", box, ", i64 ", xm.I(tid), ")"))
 		return r
@@ -2364,17 +2374,29 @@ func (g *gen) emitMember(x *ast.MemberExpr) (string, *types.Type) {
 	xt := g.typeOf(x.X)
 	if xt != nil {
 		switch xt.Kind {
+		case types.KindType:
+			if xt.Elem != nil && xt.Elem.Kind == types.KindBuffer {
+				return g.emitBufferStatic(&ast.CallExpr{Base: x.Base}, x.Name, types.I32)
+			}
 		case types.KindString:
-			if x.Name == "length" || x.Name == "byte_length" {
+			if x.Name == "length" {
 				sv, _ := g.expr(x.X)
 				r := c.temp()
-				if x.Name == "length" {
-					c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_len(ptr ", sv, ")"))
-				} else {
-					c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_byte_len(ptr ", sv, ")"))
-				}
+				c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_len(ptr ", sv, ")"))
 				g.dropRef(sv)
-				return r, types.I32
+				return g.truncToI32(r), types.I32
+			}
+		case types.KindBuffer:
+			if x.Name == "length" || x.Name == "byte_length" || x.Name == "byte_offset" {
+				sv, _ := g.expr(x.X)
+				r := c.temp()
+				fn := "xm_buf_len"
+				if x.Name == "byte_offset" {
+					fn = "xm_buf_byte_offset"
+				}
+				c.emit(xm.StringCat("  ", r, " = call i64 @", fn, "(ptr ", sv, ")"))
+				g.dropRef(sv)
+				return g.truncToI32(r), types.I32
 			}
 		case types.KindVector, types.KindMap, types.KindSet:
 			if x.Name == "length" || x.Name == "size" {
@@ -2459,15 +2481,17 @@ func (g *gen) emitIndex(x *ast.IndexExpr) (string, *types.Type) {
 	case bt != nil && bt.Kind == types.KindString:
 		ci := g.toI64(idx, idxT)
 		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_char_at(ptr ", base, ", i64 ", ci, ")"))
+		c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_index_str(ptr ", base, ", i64 ", ci, ")"))
 		g.dropRef(base)
-		lt := g.llType(g.typeOf(x))
-		if lt == "i64" {
-			return r, types.Char
-		}
+		return r, types.String
+	case bt != nil && bt.Kind == types.KindBuffer:
+		ci := g.toI64(idx, idxT)
+		r := c.temp()
+		c.emit(xm.StringCat("  ", r, " = call i64 @xm_buf_get(ptr ", base, ", i64 ", ci, ")"))
+		g.dropRef(base)
 		tr := c.temp()
-		c.emit(xm.StringCat("  ", tr, " = trunc i64 ", r, " to ", lt))
-		return tr, types.Char
+		c.emit(xm.StringCat("  ", tr, " = trunc i64 ", r, " to i8"))
+		return tr, types.Byte
 	case bt != nil && bt.Kind == types.KindArray:
 		ci := g.toI64(idx, idxT)
 		p := c.temp()
@@ -3999,10 +4023,17 @@ func (g *gen) emitBuiltinCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		}
 		v, rt := g.expr(recv)
 		return g.emitAsCheck(v, rt, ci.Target, x)
-	case "promise.resolve", "promise.reject":
-		return g.emitPromiseFactory(x, ci, name == "promise.reject", resT)
-	case "promise.all":
-		return g.emitPromiseAll(x, resT)
+	case "make":
+		return g.emitMake(x, resT)
+	case "close":
+		return g.emitClose(x)
+	case "string.from_char_code", "string.from_code_point", "string.raw":
+		return g.emitStringStatic(x, strings.TrimPrefix(name, "string."), resT)
+	case "buffer.alloc", "buffer.alloc_unsafe", "buffer.alloc_unsafe_slow", "buffer.from", "buffer.concat",
+		"buffer.compare", "buffer.byte_length", "buffer.string_length", "buffer.is_buffer", "buffer.is_encoding",
+		"buffer.is_ascii", "buffer.is_utf8", "buffer.is_latin1", "buffer.atob", "buffer.btoa", "buffer.transcode",
+		"buffer.copy_bytes_from", "buffer.pool_size", "buffer.max_length", "buffer.max_string_length", "buffer.inspect_max_bytes":
+		return g.emitBufferStatic(x, strings.TrimPrefix(name, "buffer."), resT)
 	case "enum.type_name":
 		td := ci.TypeDef
 		nm := ""
@@ -4017,9 +4048,7 @@ func (g *gen) emitBuiltinCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 func (g *gen) emitPromiseFactory(x *ast.CallExpr, ci *checker.CallInfo, reject bool, resT *types.Type) (string, *types.Type) {
 	c := g.curFn
 	elem := types.Unknown
-	if resT != nil && resT.Kind == types.KindPromise && resT.Elem != nil {
-		elem = resT.Elem
-	} else if ci != nil && ci.RecvType != nil && ci.RecvType.Elem != nil {
+	if ci != nil && ci.RecvType != nil && ci.RecvType.Elem != nil {
 		elem = ci.RecvType.Elem
 	}
 	box := "null"
@@ -4173,6 +4202,9 @@ func (g *gen) printValue(val string, t *types.Type, toErr int64) {
 	case types.KindString:
 		c.emit(xm.StringCat("  call void @xm_print_str(ptr ", val, ", i64 ", xm.I(toErr), ")"))
 		g.dropRef(val)
+	case types.KindBuffer:
+		c.emit(xm.StringCat("  call void @xm_print_buf(ptr ", val, ", i64 ", xm.I(toErr), ")"))
+		g.dropRef(val)
 	case types.KindUnknown:
 		c.emit(xm.StringCat("  call void @xm_box_to_string_print(ptr ", val, ", i64 ", xm.I(toErr), ")"))
 		g.dropRef(val)
@@ -4240,6 +4272,10 @@ func (g *gen) emitBuiltinMethod(x *ast.CallExpr, ci *checker.CallInfo, name stri
 	switch rt.Kind {
 	case types.KindString:
 		return g.emitStringMethod(x, recv, name, resT)
+	case types.KindBuffer:
+		return g.emitBufferMethod(x, recv, name, resT)
+	case types.KindChan:
+		return g.chanLenOrCap(recv, name)
 	case types.KindVector, types.KindArray:
 		return g.emitSeqMethod(x, recv, rt, name, resT)
 	case types.KindMap:
@@ -4272,10 +4308,6 @@ func (g *gen) emitBuiltinMethod(x *ast.CallExpr, ci *checker.CallInfo, name stri
 				return result, types.String
 			}
 		}
-	case types.KindPromise:
-		if name == "then" || name == "catch" {
-			return g.emitPromiseMethod(x, recv, name, resT)
-		}
 	case types.KindUnknown:
 		if v, t, ok := g.emitReflectMethod(x, recv, name, resT); ok {
 			return v, t
@@ -4304,111 +4336,6 @@ func (g *gen) ensureResT(t *types.Type) *types.Type {
 	return t
 }
 
-func (g *gen) emitStringMethod(x *ast.CallExpr, recv, name string, resT *types.Type) (string, *types.Type) {
-	c := g.curFn
-	switch name {
-	case "length":
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_len(ptr ", recv, ")"))
-		g.dropRef(recv)
-		return g.truncToI32(r), types.I32
-	case "byte_length":
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_byte_len(ptr ", recv, ")"))
-		g.dropRef(recv)
-		return g.truncToI32(r), types.I32
-	case "index_of":
-		sub, st := g.expr(x.Args[0].Value)
-		sub = g.convert(sub, st, types.String, x.Args[0].Value)
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_index_of(ptr ", recv, ", ptr ", sub, ")"))
-		g.dropRef(sub)
-		g.dropRef(recv)
-		return g.truncToI32(r), types.I32
-	case "substring":
-		start := "0"
-		length := "-1"
-		if len(x.Args) >= 1 {
-			sv, st := g.expr(x.Args[0].Value)
-			start = g.toI64(sv, st)
-		}
-		if len(x.Args) >= 2 {
-			lv, lt := g.expr(x.Args[1].Value)
-			length = g.toI64(lv, lt)
-		}
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_substring(ptr ", recv, ", i64 ", start, ", i64 ", length, ")"))
-		g.dropRef(recv)
-		return r, types.String
-	case "contains", "starts_with", "ends_with":
-		arg, at := g.expr(x.Args[0].Value)
-		arg = g.convert(arg, at, types.String, x.Args[0].Value)
-		fn := "xm_str_contains"
-		if name == "starts_with" {
-			fn = "xm_str_starts_with"
-		} else if name == "ends_with" {
-			fn = "xm_str_ends_with"
-		}
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @", fn, "(ptr ", recv, ", ptr ", arg, ")"))
-		g.dropRef(arg)
-		g.dropRef(recv)
-		b := c.temp()
-		c.emit(xm.StringCat("  ", b, " = icmp ne i64 ", r, ", 0"))
-		return b, types.Bool
-	case "split":
-		sep, st := g.expr(x.Args[0].Value)
-		sep = g.convert(sep, st, types.String, x.Args[0].Value)
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_split(ptr ", recv, ", ptr ", sep, ")"))
-		g.dropRef(sep)
-		g.dropRef(recv)
-		return r, types.Vector(types.String)
-	case "trim", "to_lower", "to_upper", "clone", "to_string":
-		if name == "to_string" {
-			return recv, types.String
-		}
-		fn := "xm_str_trim"
-		if name == "to_lower" {
-			fn = "xm_str_to_lower"
-		} else if name == "to_upper" {
-			fn = "xm_str_to_upper"
-		}
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @", fn, "(ptr ", recv, ")"))
-		g.dropRef(recv)
-		return r, types.String
-	case "replace":
-		oldv, ot := g.expr(x.Args[0].Value)
-		newv, nt := g.expr(x.Args[1].Value)
-		oldv = g.convert(oldv, ot, types.String, x.Args[0].Value)
-		newv = g.convert(newv, nt, types.String, x.Args[1].Value)
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call ptr @xm_str_replace(ptr ", recv, ", ptr ", oldv, ", ptr ", newv, ")"))
-		g.dropRef(oldv)
-		g.dropRef(newv)
-		g.dropRef(recv)
-		return r, types.String
-	case "is_empty":
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_len(ptr ", recv, ")"))
-		g.dropRef(recv)
-		b := c.temp()
-		c.emit(xm.StringCat("  ", b, " = icmp eq i64 ", r, ", 0"))
-		return b, types.Bool
-	case "char_at":
-		idx, it := g.expr(x.Args[0].Value)
-		iv := g.toI64(idx, it)
-		r := c.temp()
-		c.emit(xm.StringCat("  ", r, " = call i64 @xm_str_char_at(ptr ", recv, ", i64 ", iv, ")"))
-		g.dropRef(recv)
-		tr := c.temp()
-		c.emit(xm.StringCat("  ", tr, " = trunc i64 ", r, " to i32"))
-		return tr, types.Char
-	}
-	g.dropRef(recv)
-	return zeroLL(g.llType(resT)), resT
-}
 
 func (g *gen) truncToI32(r64 string) string {
 	c := g.curFn
@@ -5487,7 +5414,7 @@ func (g *gen) emitConvertCall(x *ast.CallExpr, ci *checker.CallInfo, resT *types
 		if vt.Kind == types.KindString {
 			if target.Kind == types.KindChar {
 				idx := c.temp()
-				c.emit(xm.StringCat("  ", idx, " = call i64 @xm_str_char_at(ptr ", v, ", i64 0)"))
+				c.emit(xm.StringCat("  ", idx, " = call i64 @xm_str_code_point_at(ptr ", v, ", i64 0)"))
 				g.dropRef(v)
 				return g.convertInt64To(idx, target), target
 			}

@@ -129,7 +129,7 @@ func looksLikeDeclStart(src string) bool {
 	i := 0
 	for i < len(toks) {
 		switch toks[i].Kind {
-		case lexer.TokExport, lexer.TokAsync, lexer.TokStatic, lexer.TokVirtual,
+		case lexer.TokExport, lexer.TokStatic, lexer.TokVirtual,
 			lexer.TokOverride, lexer.TokFinal:
 			i++
 			continue

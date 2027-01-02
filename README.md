@@ -5,7 +5,8 @@
 设计目标：
 - 无头文件，使用参考 Node.js 的 `import` / `export`；每个源文件就是一个模块，不需要 `module` 声明
 - 无通用预处理器宏；仅保留编译开关（`#define`/`#const`/`#import`/`#if*`）与编译选项
-- 基础数据结构内建（`string`、`vector`、`map`、`set`、`decimal`、`optional`、`unknown` 等）
+- `string`、`buffer` 与 `i32` 等一样是内建基础类型；`string` 对齐 Node.js / V8，`buffer` 对齐 Node.js `Buffer`
+- 基础数据结构内建（`vector`、`map`、`set`、`decimal`、`optional`、`unknown` 等）
 - 全堆分配 + 引用计数 + Go 风格显式指针（无指针运算）
 - 类型别名是 C++ 风格真别名，不是新类型
 - `struct` 全 public，可有成员方法/构造/模板，方法非虚，不支持派生；`class` 支持方法/构造/析构/单继承，用 `impl:` 实现接口；接口只做编译期实现检查，支持接口类型变量、参数、返回值和字段；`error` 也须 `impl: error`；`class`/`struct` 支持 `init` 初始化块
@@ -196,7 +197,7 @@ xmcpp/
 
 ## 当前状态
 
-语言设计已基本完成（规范、需求、语法糖文档已对齐）。并发模型对齐 Go goroutine，关键字为 `go` / `chan` / `select`；调度与初始线程也按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程）。默认库源码位于 `langlib/`，全部用 xmcpp 实现。控制台按 Go 的分层对接系统：当前先完成 macOS（libSystem），Linux 与 Windows 保留同一接口。编译器与运行时仍保留旧的 async/Promise 实现，尚未改到新并发模型。
+语言设计已基本完成（规范、需求、语法糖文档已对齐）。并发模型对齐 Go goroutine，关键字为 `go` / `chan` / `select`；调度与初始线程也按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程）。`string`、`buffer` 都是与 `i32` 同类的内建基础类型：`string` 的内存布局和 API 对齐 Node.js / V8，`buffer` 对齐 Node.js `Buffer`。默认库源码位于 `langlib/`，全部用 xmcpp 实现。控制台按 Go 的分层对接系统：当前先完成 macOS（libSystem），Linux 与 Windows 保留同一接口。编译器与运行时已实现 `go` / `chan` / `select`、Node.js / V8 风格 `string`，以及 Node.js `Buffer` 风格 `buffer`。
 
 第一版目标：用 Go 实现能编译并运行最简单程序的编译器。
 

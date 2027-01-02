@@ -54,6 +54,7 @@ const (
 	TokF64
 	TokDecimal
 	TokStringType
+	TokBufferType
 	TokIntType
 	TokUintType
 	TokArray
@@ -94,10 +95,9 @@ const (
 	TokFinal
 	TokOperator
 	TokWhere
-	TokAsync
-	TokAwait
-	TokPromise
-	TokYield
+	TokGo
+	TokChan
+	TokSelect
 	TokReflect
 	TokNameof
 	TokImpl
@@ -123,6 +123,7 @@ const (
 	TokQuestionDot
 	TokQuestionQuestion
 	TokArrow
+	TokRecv
 	TokAt
 
 	TokAssign
@@ -193,6 +194,7 @@ var keywords = map[string]Kind{
 	"f64":       TokF64,
 	"decimal":   TokDecimal,
 	"string":    TokStringType,
+	"buffer":    TokBufferType,
 	"array":     TokArray,
 	"vector":    TokVector,
 	"map":       TokMap,
@@ -231,10 +233,9 @@ var keywords = map[string]Kind{
 	"final":     TokFinal,
 	"operator":  TokOperator,
 	"where":     TokWhere,
-	"async":     TokAsync,
-	"await":     TokAwait,
-	"Promise":   TokPromise,
-	"yield":     TokYield,
+	"go":        TokGo,
+	"chan":      TokChan,
+	"select":    TokSelect,
 	"reflect":   TokReflect,
 	"nameof":    TokNameof,
 	"impl":      TokImpl,
@@ -279,6 +280,7 @@ var kindNames = map[Kind]string{
 	TokF64:              "f64",
 	TokDecimal:          "decimal",
 	TokStringType:       "string",
+	TokBufferType:       "buffer",
 	TokIntType:          "int",
 	TokUintType:         "uint",
 	TokArray:            "array",
@@ -319,10 +321,9 @@ var kindNames = map[Kind]string{
 	TokFinal:            "final",
 	TokOperator:         "operator",
 	TokWhere:            "where",
-	TokAsync:            "async",
-	TokAwait:            "await",
-	TokPromise:          "Promise",
-	TokYield:            "yield",
+	TokGo:               "go",
+	TokChan:             "chan",
+	TokSelect:           "select",
 	TokReflect:          "reflect",
 	TokNameof:           "nameof",
 	TokImpl:             "impl",
@@ -346,6 +347,7 @@ var kindNames = map[Kind]string{
 	TokQuestionDot:      "?.",
 	TokQuestionQuestion: "??",
 	TokArrow:            "->",
+	TokRecv:             "<-",
 	TokAt:               "@",
 	TokAssign:           "=",
 	TokPlus:             "+",
@@ -418,8 +420,8 @@ func (t Token) Text() string {
 func IsTypeKeyword(k Kind) bool {
 	switch k {
 	case TokVoid, TokBool, TokI8, TokI16, TokI32, TokI64, TokI128, TokU8, TokU16, TokU32, TokU64, TokU128,
-		TokByte, TokCharType, TokF64, TokDecimal, TokStringType,
-		TokArray, TokVector, TokMap, TokSet, TokOptional, TokUnknown, TokErrorType, TokPromise:
+		TokByte, TokCharType, TokF64, TokDecimal, TokStringType, TokBufferType, TokChan,
+		TokArray, TokVector, TokMap, TokSet, TokOptional, TokUnknown, TokErrorType:
 		return true
 	}
 	return false
@@ -966,6 +968,7 @@ func (l *Lexer) scanPunct() Token {
 		"?.": TokQuestionDot,
 		"??": TokQuestionQuestion,
 		"->": TokArrow,
+		"<-": TokRecv,
 		"..": TokDotDot,
 		".*": TokStarDot,
 		"==": TokEqEq,

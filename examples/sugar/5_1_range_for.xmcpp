@@ -24,4 +24,13 @@ void main() {
     for (auto x : s) {
         println(x);
     }
+
+    for (auto ch : "ab") {                // 按 Unicode 码点产出 string
+        println(ch);
+    }
+
+    buffer buf = buffer.from("ab");
+    for (auto b : buf) {                  // 按字节产出 byte
+        println(b);
+    }
 }

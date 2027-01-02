@@ -162,7 +162,7 @@ func (g *gen) llType(t *types.Type) string {
 	case types.KindString, types.KindDecimal, types.KindPointer, types.KindVector,
 		types.KindArray, types.KindMap, types.KindSet, types.KindOptional,
 		types.KindUnknown, types.KindStruct, types.KindClass, types.KindInterface,
-		types.KindFunc, types.KindPromise, types.KindTuple, types.KindRange, types.KindType:
+		types.KindFunc, types.KindBuffer, types.KindChan, types.KindTuple, types.KindRange, types.KindType:
 		return "ptr"
 	}
 	return "ptr"
@@ -176,7 +176,7 @@ func isRefType(t *types.Type) bool {
 	case types.KindString, types.KindDecimal, types.KindVector,
 		types.KindArray, types.KindMap, types.KindSet, types.KindOptional,
 		types.KindUnknown, types.KindStruct, types.KindClass, types.KindInterface,
-		types.KindFunc, types.KindPromise, types.KindTuple, types.KindRange, types.KindType:
+		types.KindFunc, types.KindBuffer, types.KindChan, types.KindTuple, types.KindRange, types.KindType:
 		return true
 	}
 	return false
@@ -236,7 +236,7 @@ func (g *gen) emitStructDecls() {
 	b.WriteString("%struct.XmHeader = type { i64, ptr }\n")
 	b.WriteString("%struct.XmTypeInfo = type { ptr, i64, i64, i64, ptr, i64, ptr, ptr, i64 }\n")
 	b.WriteString("%struct.XmMethodEntry = type { i64, ptr }\n")
-	b.WriteString("%struct.XmString = type { %struct.XmHeader, i64, i64, ptr }\n")
+	b.WriteString("%struct.XmString = type { %struct.XmHeader, i64, i64, ptr, ptr, ptr, i8, [7 x i8], ptr, ptr, i32 }\n")
 	b.WriteString("%struct.XmClosure = type { %struct.XmHeader, ptr, ptr, ptr }\n")
 	b.WriteString("\n")
 	for _, td := range g.info.Classes {
@@ -427,16 +427,98 @@ func (g *gen) emitRuntimeDecls() {
 		"declare ptr @xm_dec_neg(ptr)",
 		"declare ptr @xm_dec_to_str(ptr)",
 		"declare double @xm_fmod(double, double)",
-		"declare ptr @xm_promise_resolve(ptr)",
-		"declare ptr @xm_promise_reject(ptr)",
-		"declare ptr @xm_promise_await(ptr)",
-		"declare ptr @xm_promise_pending()",
-		"declare void @xm_promise_complete_from(ptr, ptr)",
-		"declare ptr @xm_promise_all(ptr)",
-		"declare i64 @xm_promise_state(ptr)",
-		"declare ptr @xm_promise_error_box(ptr)",
-		"declare void @xm_fiber_yield()",
-		"declare void @xm_fiber_spawn(ptr, ptr, ptr)",
+		"declare ptr @xm_str_index_str(ptr, i64)",
+		"declare ptr @xm_str_char_at_str(ptr, i64)",
+		"declare ptr @xm_str_at(ptr, i64)",
+		"declare i64 @xm_str_char_code_at(ptr, i64)",
+		"declare i64 @xm_str_code_point_at(ptr, i64)",
+		"declare i64 @xm_str_includes(ptr, ptr, i64)",
+		"declare i64 @xm_str_starts_with_at(ptr, ptr, i64)",
+		"declare i64 @xm_str_ends_with_at(ptr, ptr, i64)",
+		"declare i64 @xm_str_index_of_from(ptr, ptr, i64)",
+		"declare i64 @xm_str_last_index_of(ptr, ptr, i64)",
+		"declare i64 @xm_str_locale_compare(ptr, ptr)",
+		"declare ptr @xm_str_normalize(ptr, ptr)",
+		"declare ptr @xm_str_pad_start(ptr, i64, ptr)",
+		"declare ptr @xm_str_pad_end(ptr, i64, ptr)",
+		"declare ptr @xm_str_repeat(ptr, i64)",
+		"declare ptr @xm_str_replace_all(ptr, ptr, ptr)",
+		"declare ptr @xm_str_slice(ptr, i64, i64, i64)",
+		"declare ptr @xm_str_split_limit(ptr, ptr, i64)",
+		"declare ptr @xm_str_to_lower_case(ptr)",
+		"declare ptr @xm_str_to_upper_case(ptr)",
+		"declare ptr @xm_str_trim_start(ptr)",
+		"declare ptr @xm_str_trim_end(ptr)",
+		"declare ptr @xm_str_to_well_formed(ptr)",
+		"declare i64 @xm_str_is_well_formed(ptr)",
+		"declare ptr @xm_str_from_char_code(ptr)",
+		"declare ptr @xm_str_from_code_points(ptr)",
+		"declare ptr @xm_str_raw(ptr, ptr)",
+		"declare i64 @xm_str_cp_count(ptr)",
+		"declare ptr @xm_str_cp_at(ptr, i64)",
+		"declare ptr @xm_buf_alloc(i64)",
+		"declare ptr @xm_buf_alloc_unsafe(i64, i64)",
+		"declare ptr @xm_buf_alloc_unsafe_slow(i64, i64)",
+		"declare ptr @xm_buf_alloc_fill_byte(i64, i64)",
+		"declare ptr @xm_buf_from_string(ptr, ptr)",
+		"declare ptr @xm_buf_from_vec_i32(ptr)",
+		"declare ptr @xm_buf_from_buf(ptr)",
+		"declare ptr @xm_buf_concat(ptr, i64)",
+		"declare i64 @xm_buf_len(ptr)",
+		"declare i64 @xm_buf_byte_offset(ptr)",
+		"declare i64 @xm_buf_get(ptr, i64)",
+		"declare void @xm_buf_set_byte(ptr, i64, i64)",
+		"declare i64 @xm_buf_at(ptr, i64)",
+		"declare i64 @xm_buf_compare(ptr, ptr)",
+		"declare i64 @xm_buf_equals(ptr, ptr)",
+		"declare i64 @xm_buf_copy(ptr, ptr, i64, i64, i64)",
+		"declare void @xm_buf_fill_byte(ptr, i64, i64, i64)",
+		"declare ptr @xm_buf_fill_str(ptr, ptr, i64, i64, ptr)",
+		"declare i64 @xm_buf_index_of_byte(ptr, i64, i64, i64, i32)",
+		"declare i64 @xm_buf_index_of_str(ptr, ptr, i64, i64, ptr, i32)",
+		"declare i64 @xm_buf_index_of_buf(ptr, ptr, i64, i64, i32)",
+		"declare ptr @xm_buf_subarray(ptr, i64, i64)",
+		"declare ptr @xm_buf_reverse(ptr)",
+		"declare ptr @xm_buf_swap16(ptr)",
+		"declare ptr @xm_buf_swap32(ptr)",
+		"declare ptr @xm_buf_swap64(ptr)",
+		"declare ptr @xm_buf_to_string(ptr, ptr, i64, i64)",
+		"declare ptr @xm_buf_slice_enc(ptr, ptr, i64, i64)",
+		"declare i64 @xm_buf_write(ptr, ptr, i64, i64, ptr)",
+		"declare i64 @xm_buf_byte_length_str(ptr, ptr)",
+		"declare ptr @xm_buf_to_json(ptr)",
+		"declare void @xm_print_buf(ptr, i64)",
+		"declare i64 @xm_buf_read_uint(ptr, i64, i64, i32)",
+		"declare i64 @xm_buf_read_int(ptr, i64, i64, i32)",
+		"declare i64 @xm_buf_write_uint(ptr, i64, i64, i64, i32)",
+		"declare double @xm_buf_read_f32(ptr, i64, i32)",
+		"declare double @xm_buf_read_f64(ptr, i64, i32)",
+		"declare i64 @xm_buf_write_f32(ptr, double, i64, i32)",
+		"declare i64 @xm_buf_write_f64(ptr, double, i64, i32)",
+		"declare i64 @xm_buf_is_encoding(ptr)",
+		"declare i64 @xm_buf_is_ascii(ptr)",
+		"declare i64 @xm_buf_is_utf8(ptr)",
+		"declare i64 @xm_buf_is_latin1_str(ptr)",
+		"declare i64 @xm_buf_is_buffer(ptr)",
+		"declare ptr @xm_buf_atob(ptr)",
+		"declare ptr @xm_buf_btoa(ptr)",
+		"declare ptr @xm_buf_transcode(ptr, ptr, ptr)",
+		"declare ptr @xm_buf_copy_bytes_from(ptr, i64, i64)",
+		"declare void @xm_buf_set_buf(ptr, ptr, i64)",
+		"declare void @xm_buf_set_vec(ptr, ptr, i64)",
+		"declare i64 @xm_buf_string_length(ptr, ptr)",
+		"declare i64 @xm_buf_pool_size_get()",
+		"declare i64 @xm_buf_max_length_get()",
+		"declare i64 @xm_buf_inspect_max_get()",
+		"declare ptr @xm_chan_make(i64, i64, i64)",
+		"declare void @xm_chan_send(ptr, ptr)",
+		"declare i64 @xm_chan_recv(ptr, ptr)",
+		"declare void @xm_chan_close(ptr)",
+		"declare i64 @xm_chan_len(ptr)",
+		"declare i64 @xm_chan_cap(ptr)",
+		"declare i64 @xm_chan_select(i64, ptr, ptr, ptr, ptr, i64)",
+		"declare void @xm_chan_select_park()",
+		"declare void @xm_go_spawn(ptr, ptr)",
 		"declare void @xm_sched_drain()",
 		"declare ptr @xm_reflect_type(i64, ptr)",
 		"declare ptr @xm_reflect_value(ptr, ptr)",
@@ -634,8 +716,10 @@ func substTypeVar(t *types.Type, subst map[string]*types.Type) *types.Type {
 		return types.Set(substTypeVar(t.Elem, subst))
 	case types.KindOptional:
 		return types.Optional(substTypeVar(t.Elem, subst))
-	case types.KindPromise:
-		return types.Promise(substTypeVar(t.Elem, subst))
+	case types.KindChan:
+		return types.Chan(substTypeVar(t.Elem, subst), t.ChanDir)
+	case types.KindBuffer:
+		return types.Buffer
 	case types.KindFunc:
 		var ps []*types.Type
 		for _, p := range t.ParamTypes {
@@ -1037,25 +1121,10 @@ func (g *gen) emitMain() {
 	if mainFn != nil {
 		name := g.funcName(mainFn)
 		rt := mainFn.Result
-		elem := rt
-		if rt != nil && rt.Kind == types.KindPromise {
-			elem = rt.Elem
-		}
 		if rt == nil || rt.Kind == types.KindVoid {
 			c.emit(xm.StringCat("  call void @", name, "()"))
 			c.emit("  call void @xm_sched_drain()")
 			c.emit("  ret i32 0")
-		} else if rt.Kind == types.KindPromise {
-			c.emit(xm.StringCat("  %main_p = call ptr @", name, "()"))
-			c.emit("  %main_box = call ptr @xm_promise_await(ptr %main_p)")
-			c.emit("  call void @xm_sched_drain()")
-			if elem != nil && elem.Kind == types.KindInt && types.Equal(elem, types.I32) {
-				c.emit("  %main_i64 = call i64 @xm_box_get_i64(ptr %main_box, i64 5)")
-				c.emit("  %main_res = trunc i64 %main_i64 to i32")
-				c.emit("  ret i32 %main_res")
-			} else {
-				c.emit("  ret i32 0")
-			}
 		} else {
 			c.emit(xm.StringCat("  %main_res = call ", g.llType(rt), " @", name, "()"))
 			c.emit("  call void @xm_sched_drain()")
@@ -1258,17 +1327,20 @@ func (g *gen) stringGlobal(s string) string {
 	dataSym := xm.StringCat(".str.", xm.I(id))
 	metaSym := xm.StringCat(".xmstr.", xm.I(id))
 	byteLen := len(s)
-	cpLen := 0
-	for i := 0; i < len(s); i++ {
-		if s[i]&0xC0 != 0x80 {
-			cpLen++
+	unitLen := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			unitLen += 2
+		} else {
+			unitLen++
 		}
 	}
 	bytes := llEscapeBytes(s) + "\\00"
 	g.stringDefs = append(g.stringDefs, xm.StringCat(
 		"@", dataSym, " = private unnamed_addr constant [", xm.I(byteLen+1), " x i8] c\"", bytes, "\", align 1\n",
 		"@", metaSym, " = global %struct.XmString { %struct.XmHeader { i64 -1, ptr @xm_ti_string }, i64 ",
-		xm.I(cpLen), ", i64 ", xm.I(byteLen), ", ptr @", dataSym, " }, align 8\n",
+		xm.I(unitLen), ", i64 ", xm.I(byteLen), ", ptr @", dataSym,
+		", ptr null, ptr null, i8 0, [7 x i8] zeroinitializer, ptr null, ptr null, i32 0 }, align 8\n",
 	))
 	g.stringMap[s] = xm.StringCat("@", metaSym)
 	return xm.StringCat("@", metaSym)
@@ -1526,6 +1598,10 @@ func runtimeTypeID(t *types.Type) int64 {
 		return 22
 	case types.KindArray:
 		return 27
+	case types.KindBuffer:
+		return 28
+	case types.KindChan:
+		return 29
 	}
 	switch t.Kind {
 	case types.KindInt:

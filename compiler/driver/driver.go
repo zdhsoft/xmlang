@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/xmcpp/xmcpp/compiler/checker"
@@ -267,6 +268,9 @@ func Build(entry string, opts Options) *Result {
 		"-lpthread",
 		"-lm",
 		"-o", out,
+	}
+	if runtime.GOOS == "darwin" {
+		args = append(args, "-framework", "CoreFoundation")
 	}
 	cmd := exec.Command(opts.DefaultClang(), args...)
 	var stderr strings.Builder

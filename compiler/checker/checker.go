@@ -99,6 +99,9 @@ func (s *BlockScope) lookup(name string) *VarInfo {
 		if v, ok := b.Vars[name]; ok {
 			return v
 		}
+		if b.IsFunc {
+			return nil
+		}
 	}
 	return nil
 }
@@ -803,9 +806,15 @@ func (c *Checker) namedGeneric(mi *ModuleInfo, name string, args []*types.Type, 
 		if len(args) == 1 {
 			return types.Optional(args[0])
 		}
-	case "Promise":
+	case "chan", "<-chan", "chan<-":
+		dir := types.ChanBoth
+		if name == "<-chan" {
+			dir = types.ChanRecv
+		} else if name == "chan<-" {
+			dir = types.ChanSend
+		}
 		if len(args) == 1 {
-			return types.Promise(args[0])
+			return types.Chan(args[0], dir)
 		}
 	}
 	if td := c.lookupTypeDef(mi, name); td != nil {
@@ -865,15 +874,6 @@ func (c *Checker) resolveFuncSig(mi *ModuleInfo, td *TypeDef, d *ast.FuncDecl, t
 		fi.Result = c.resolveTypeRefIn(mi, d.ReturnType)
 	} else {
 		fi.Result = types.Void
-	}
-	// An async function's declared return type is the Promise's element type;
-	// callers receive Promise<T> and await yields T.
-	if d.Async && fi.Result != nil && fi.Result.Kind != types.KindPromise {
-		if fi.Result.Kind == types.KindVoid {
-			fi.Result = types.Promise(types.Void)
-		} else {
-			fi.Result = types.Promise(fi.Result)
-		}
 	}
 }
 
@@ -1039,8 +1039,10 @@ func substituteTypeVars(t *types.Type, subst map[string]*types.Type) *types.Type
 		return types.Set(substituteTypeVars(t.Elem, subst))
 	case types.KindOptional:
 		return types.Optional(substituteTypeVars(t.Elem, subst))
-	case types.KindPromise:
-		return types.Promise(substituteTypeVars(t.Elem, subst))
+	case types.KindChan:
+		return types.Chan(substituteTypeVars(t.Elem, subst), t.ChanDir)
+	case types.KindBuffer:
+		return types.Buffer
 	case types.KindFunc:
 		var ps []*types.Type
 		for _, p := range t.ParamTypes {
@@ -1894,7 +1896,7 @@ func (c *Checker) checkMain() {
 			continue
 		}
 		res := fn.Result
-		if res != nil && res.Kind == types.KindPromise {
+		if res != nil && res.Kind == types.KindChan {
 			res = res.Elem
 		}
 		if res == nil || res.Kind == types.KindVoid || (res.Kind == types.KindInt && types.Equal(res, types.I32)) {
@@ -1903,7 +1905,7 @@ func (c *Checker) checkMain() {
 	}
 	if len(valid) == 0 {
 		if d := mains[0].Decl; d != nil {
-			c.Diag.Errorf(c.mainsPath(mains[0]), d.Span().Start.Line, d.Span().Start.Col, "main must have signature void main(), i32 main() or async variants")
+			c.Diag.Errorf(c.mainsPath(mains[0]), d.Span().Start.Line, d.Span().Start.Col, "main must have signature void main() or i32 main()")
 		}
 		return
 	}

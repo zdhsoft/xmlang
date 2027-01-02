@@ -386,17 +386,17 @@ void main() {
 	}
 }
 
-func TestMainAllowsAwait(t *testing.T) {
+func TestMainAllowsGoChan(t *testing.T) {
 	src := `void main() {
-    auto p = Promise<i32>.resolve(1);
-    auto v = await p;
-    yield;
+    auto ch = make(chan<i32>, 1);
+    go [&]() { ch <- 1; }();
+    auto v = <-ch;
     println(v);
 }
 `
 	list := checkSource(t, map[string]string{"main.xmcpp": src}, "main.xmcpp")
 	if list.HasErrors() {
-		t.Fatalf("main should allow await/yield, got:\n%s", list.String())
+		t.Fatalf("main should allow go/chan, got:\n%s", list.String())
 	}
 }
 

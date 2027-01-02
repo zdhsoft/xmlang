@@ -209,10 +209,10 @@ func (p *Parser) parseUnary() ast.Expr {
 		x := p.parseUnary()
 		return &ast.UpdateExpr{Op: t.Lit, X: x, Postfix: false,
 			Base: ast.Base{Range: ast.Span{Start: t.Pos, End: x.Span().End}}}
-	case lexer.TokAwait:
+	case lexer.TokRecv:
 		p.pos++
 		x := p.parseUnary()
-		return &ast.AwaitExpr{X: x, Base: ast.Base{Range: ast.Span{Start: t.Pos, End: x.Span().End}}}
+		return &ast.RecvExpr{X: x, Base: ast.Base{Range: ast.Span{Start: t.Pos, End: x.Span().End}}}
 	}
 	return p.parsePostfix()
 }
@@ -296,7 +296,7 @@ func isMemberWord(k lexer.Kind) bool {
 	// Many type keywords can be valid method names in stdlib (e.g. `type`, `map`).
 	switch k {
 	case lexer.TokType, lexer.TokMap, lexer.TokSet, lexer.TokStringType, lexer.TokBool,
-		lexer.TokErrorType, lexer.TokPromise, lexer.TokArray, lexer.TokVector, lexer.TokOptional, lexer.TokUnknown,
+		lexer.TokErrorType, lexer.TokBufferType, lexer.TokChan, lexer.TokArray, lexer.TokVector, lexer.TokOptional, lexer.TokUnknown,
 		lexer.TokStruct, lexer.TokClass, lexer.TokInterface, lexer.TokEnum, lexer.TokDefault, lexer.TokFrom,
 		lexer.TokAs, lexer.TokCatch:
 		return true
@@ -474,13 +474,14 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return &ast.Ident{Name: "super", Base: ast.Base{Range: ast.Span{Start: t.Pos, End: t.Pos}}}
 	case lexer.TokVoid, lexer.TokBool, lexer.TokI8, lexer.TokI16, lexer.TokI32, lexer.TokI64, lexer.TokI128,
 		lexer.TokU8, lexer.TokU16, lexer.TokU32, lexer.TokU64, lexer.TokU128, lexer.TokByte, lexer.TokCharType,
-		lexer.TokF64, lexer.TokDecimal, lexer.TokStringType,
+		lexer.TokF64, lexer.TokDecimal, lexer.TokStringType, lexer.TokBufferType, lexer.TokChan,
 		lexer.TokArray, lexer.TokVector, lexer.TokMap, lexer.TokSet, lexer.TokOptional, lexer.TokUnknown,
-		lexer.TokErrorType, lexer.TokPromise:
+		lexer.TokErrorType:
 		return p.parseTypeExpr()
-	case lexer.TokAsync:
-		// async lambda
-		return p.parseAsyncLambda()
+	case lexer.TokRecv:
+		if p.peek(1).Kind == lexer.TokChan {
+			return p.parseTypeExpr()
+		}
 	}
 	p.errorf(t.Pos.Line, t.Pos.Col, "unexpected %s in expression", p.describe(t))
 	// Error recovery: consume the token so callers make progress.
@@ -646,14 +647,6 @@ func (p *Parser) parseLambda() *ast.LambdaExpr {
 		p.errorf(t.Pos.Line, t.Pos.Col, "expected lambda body '{ ... }'")
 	}
 	lam.Range = ast.Span{Start: start.Pos, End: p.tok().Pos}
-	return lam
-}
-
-func (p *Parser) parseAsyncLambda() *ast.LambdaExpr {
-	start := p.expect(lexer.TokAsync)
-	lam := p.parseLambda()
-	lam.Async = true
-	lam.Range = ast.Span{Start: start.Pos, End: lam.Range.End}
 	return lam
 }
 

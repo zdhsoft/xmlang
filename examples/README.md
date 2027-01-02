@@ -18,6 +18,8 @@ go build -o dist/xmcpp ./compiler/cmd/xmcpp
 ./dist/xmcpp run examples/import_demo/main.xmcpp
 ```
 
+Node.js / V8 风格 `string` 示例见 `examples/string.xmcpp`，用于对照 `docs/language-spec.md` §4.4。Node.js `Buffer` 风格 `buffer` 示例见 `examples/buffer.xmcpp`，用于对照 `docs/language-spec.md` §4.5。
+
 ## 语法糖对照
 
 | 编号 | 语法糖 | 示例 |
@@ -76,4 +78,4 @@ go build -o dist/xmcpp ./compiler/cmd/xmcpp
 ./dist/xmcpp run examples/sugar/8_5_system_defs.xmcpp --debug
 ```
 
-示例按 `docs/syntactic-sugar.md` 书写。当前编译器尚未实现新的 `go` / `chan` / `select` 并发模型，`5_7_goroutine.xmcpp` 仅用于对照文档。其余示例已按最新语法糖书写，并可编译运行。
+示例按 `docs/syntactic-sugar.md` 与 `docs/language-spec.md` 书写，并可编译运行。

@@ -100,10 +100,15 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return st
 	case lexer.TokTry:
 		return p.parseTry()
-	case lexer.TokYield:
+	case lexer.TokGo:
 		p.pos++
+		st := &ast.GoStmt{}
+		st.Call = p.parseExpr()
 		p.expect(lexer.TokSemicolon)
-		return &ast.YieldStmt{Base: ast.Base{Range: spanTo(t, t.Pos)}}
+		st.Range = spanTo(t, t.Pos)
+		return st
+	case lexer.TokSelect:
+		return p.parseSelect()
 	case lexer.TokConst:
 		if p.peek(1).Kind == lexer.TokLBracket && p.looksLikeDestructureFrom(p.pos+1) {
 			return p.parseDestructure(false)
@@ -163,22 +168,29 @@ func (p *Parser) parseStmt() ast.Stmt {
 			vd := p.parseLocalVarDecl(decorators, false)
 			return &ast.DeclStmt{Base: ast.Base{Range: vd.Base.Range}, Decl: vd}
 		}
-	case lexer.TokPromise:
-		// `Promise<T> p = ...;`
+	case lexer.TokRecv:
 		if p.looksLikeTypedLocalDecl() {
 			vd := p.parseLocalVarDecl(decorators, false)
 			return &ast.DeclStmt{Base: ast.Base{Range: vd.Base.Range}, Decl: vd}
 		}
 	}
-	if lexer.IsTypeKeyword(t.Kind) || t.Kind == lexer.TokPromise {
+	if lexer.IsTypeKeyword(t.Kind) {
 		if p.looksLikeTypedLocalDecl() {
 			vd := p.parseLocalVarDecl(decorators, false)
 			return &ast.DeclStmt{Base: ast.Base{Range: vd.Base.Range}, Decl: vd}
 		}
 	}
-	// Expression statement.
+	// Expression statement or channel send `ch <- v;`.
 	start := t
 	e := p.parseExpr()
+	if p.at(lexer.TokRecv) {
+		p.pos++
+		val := p.parseExpr()
+		p.expect(lexer.TokSemicolon)
+		st := &ast.SendStmt{Chan: e, Value: val}
+		st.Range = spanTo(start, val.Span().End)
+		return st
+	}
 	p.expect(lexer.TokSemicolon)
 	return &ast.ExprStmt{X: e, Base: ast.Base{Range: spanTo(start, e.Span().End)}}
 }
@@ -204,7 +216,7 @@ func (p *Parser) looksLikeTypedLocalDecl() bool {
 	}
 	// First token must be a type-like token.
 	k := p.toks[i].Kind
-	if !(lexer.IsTypeKeyword(k) || k == lexer.TokIdent || k == lexer.TokPromise) {
+	if !(lexer.IsTypeKeyword(k) || k == lexer.TokIdent || k == lexer.TokRecv) {
 		return false
 	}
 	// A simple `ident :=` is handled before this; `ident(...)` is an expression.
@@ -221,7 +233,7 @@ func (p *Parser) looksLikeTypedLocalDecl() bool {
 		}
 	} else {
 		next := p.toks[i+1].Kind
-		if k == lexer.TokPromise && next == lexer.TokLParen {
+		if k == lexer.TokRecv && next != lexer.TokChan {
 			return false
 		}
 	}
@@ -335,9 +347,15 @@ func (p *Parser) skipTypeTokens(i int) int {
 	if i >= len(p.toks) {
 		return i
 	}
-	// qualified name
-	for i < len(p.toks) && (p.toks[i].Kind == lexer.TokIdent || lexer.IsTypeKeyword(p.toks[i].Kind) || p.toks[i].Kind == lexer.TokPromise) {
+	if i < len(p.toks) && p.toks[i].Kind == lexer.TokRecv {
 		i++
+	}
+	// qualified name
+	for i < len(p.toks) && (p.toks[i].Kind == lexer.TokIdent || lexer.IsTypeKeyword(p.toks[i].Kind)) {
+		i++
+		if i < len(p.toks) && p.toks[i].Kind == lexer.TokRecv {
+			i++
+		}
 		if i < len(p.toks) && (p.toks[i].Kind == lexer.TokDot || p.toks[i].Kind == lexer.TokColonColon) {
 			i++
 			continue
@@ -581,6 +599,9 @@ func (p *Parser) parseDestructureTail(assign bool, typ *ast.TypeRef) *ast.Destru
 	}
 	p.expect(lexer.TokAssign)
 	ds.Value = p.parseExpr()
+	if re, ok := ds.Value.(*ast.RecvExpr); ok && len(ds.Names) == 2 {
+		re.CommaOk = true
+	}
 	p.expect(lexer.TokSemicolon)
 	ds.Range = spanTo(start, ds.Value.Span().End)
 	return ds
@@ -677,7 +698,7 @@ func (p *Parser) looksLikeCondDecl() bool {
 		return false
 	}
 	k := p.toks[i].Kind
-	if !(lexer.IsTypeKeyword(k) || k == lexer.TokIdent || k == lexer.TokPromise) {
+	if !(lexer.IsTypeKeyword(k) || k == lexer.TokIdent || k == lexer.TokRecv) {
 		return false
 	}
 	if k == lexer.TokIdent && !xm.IsIn(p.toks[i+1].Kind, lexer.TokIdent, lexer.TokLt, lexer.TokStar) {
@@ -810,7 +831,7 @@ func (p *Parser) parseForInit() ast.Stmt {
 		vd := &ast.VarDecl{Name: t.Lit, Auto: true, Init: init, Base: ast.Base{Range: spanTo(t, init.Span().End)}}
 		return &ast.DeclStmt{Base: ast.Base{Range: vd.Base.Range}, Decl: vd}
 	}
-	if t.Kind == lexer.TokAuto || lexer.IsTypeKeyword(t.Kind) || t.Kind == lexer.TokIdent || t.Kind == lexer.TokPromise {
+	if t.Kind == lexer.TokAuto || lexer.IsTypeKeyword(t.Kind) || t.Kind == lexer.TokIdent {
 		save := p.pos
 		if t.Kind == lexer.TokAuto {
 			p.pos++
@@ -968,6 +989,89 @@ func (p *Parser) parseInitList(typ *ast.TypeRef) *ast.InitListExpr {
 	end := p.expect(lexer.TokRBrace)
 	il.Range = spanTo(start, end.Pos)
 	return il
+}
+
+func (p *Parser) parseSelect() *ast.SelectStmt {
+	start := p.expect(lexer.TokSelect)
+	p.expect(lexer.TokLBrace)
+	st := &ast.SelectStmt{}
+	for !p.at(lexer.TokRBrace) && !p.at(lexer.TokEOF) {
+		var c ast.SelectCase
+		if p.at(lexer.TokDefault) {
+			p.pos++
+			p.expect(lexer.TokColon)
+			c.Default = true
+		} else {
+			p.expect(lexer.TokCase)
+			if p.at(lexer.TokAuto) && p.peek(1).Kind == lexer.TokLBracket {
+				p.pos++
+				p.expect(lexer.TokLBracket)
+				for !p.at(lexer.TokRBracket) && !p.at(lexer.TokEOF) {
+					nt := p.expect(lexer.TokIdent)
+					c.Names = append(c.Names, nt.Lit)
+					if !p.eat(lexer.TokComma) {
+						break
+					}
+				}
+				p.expect(lexer.TokRBracket)
+				p.expect(lexer.TokAssign)
+				c.Decl = true
+				c.CommaOk = len(c.Names) == 2
+				recv := p.parseExpr()
+				if re, ok := recv.(*ast.RecvExpr); ok {
+					re.CommaOk = c.CommaOk
+					c.Chan = re.X
+				} else {
+					c.Chan = recv
+				}
+			} else if p.at(lexer.TokRecv) {
+				recv := p.parseExpr()
+				if re, ok := recv.(*ast.RecvExpr); ok {
+					c.Chan = re.X
+				} else {
+					c.Chan = recv
+				}
+			} else if p.at(lexer.TokAuto) {
+				p.pos++
+				nt := p.expect(lexer.TokIdent)
+				c.Names = append(c.Names, nt.Lit)
+				c.Decl = true
+				p.expect(lexer.TokAssign)
+				recv := p.parseExpr()
+				if re, ok := recv.(*ast.RecvExpr); ok {
+					c.Chan = re.X
+				} else {
+					c.Chan = recv
+				}
+			} else {
+				left := p.parseExpr()
+				if ae, ok := left.(*ast.AssignExpr); ok && ae.Op == "=" {
+					c.Value = ae.L
+					recv := ae.R
+					if re, ok := recv.(*ast.RecvExpr); ok {
+						c.Chan = re.X
+					} else {
+						c.Chan = recv
+					}
+				} else if p.at(lexer.TokRecv) {
+					p.pos++
+					c.Send = true
+					c.Chan = left
+					c.Value = p.parseExpr()
+				} else {
+					c.Chan = left
+				}
+			}
+			p.expect(lexer.TokColon)
+		}
+		for !p.at(lexer.TokCase) && !p.at(lexer.TokDefault) && !p.at(lexer.TokRBrace) && !p.at(lexer.TokEOF) {
+			c.Body = append(c.Body, p.parseStmt())
+		}
+		st.Cases = append(st.Cases, c)
+	}
+	end := p.expect(lexer.TokRBrace)
+	st.Range = spanTo(start, end.Pos)
+	return st
 }
 
 var _ = strings.TrimSpace

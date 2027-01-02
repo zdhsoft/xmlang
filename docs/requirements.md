@@ -1,7 +1,7 @@
 # xmcpp 需求文档（审核完善版）
 
 **版本**：v0.3  
-**日期**：2027-01-01
+**日期**：2027-01-02  
 **语言名**：xmcpp（项目/仓库名：xmlang）  
 **定位**：一种现代、无头文件、无通用宏的 C++ 方言，直接生成 LLVM IR。  
 **规范基准**：详细语言规则以 `language-spec.md`（v0.3）为准，本文档描述需求与验收口径。
@@ -12,6 +12,7 @@
 
 - 无头文件，仅使用参考 Node.js 的 `import` / `export`；每个源文件就是一个模块，不需要 `module` 声明
 - 无通用预处理器宏（不做文本替换）；仅保留编译开关（`#define`/`#const`/`#import`/`#if*`）与编译选项控制条件编译
+- `string` 与 `buffer` 都和 `i32` 等一样是内建基础语言类型；`string` 的内存布局和函数全面对齐 Node.js / V8，`buffer` 的内存布局和函数全面对齐 Node.js `Buffer`
 - 基础数据结构内建
 - 简化泛型（非完整 C++ 模板），支持约束
 - 语法糖尽量向 C++ / Go / Node.js 靠拢
@@ -112,7 +113,8 @@ export { add, sub };
 | `char` | 32 位 Unicode 码点 |
 | `f64` | 64 位浮点数（仅此一种） |
 | `decimal` | 高精度十进制数 |
-| `string` | UTF-8 字符串（不可变 + Copy-on-Write） |
+| `string` | 内建基础类型，与 `i32` 同类；内存布局与 API 对齐 Node.js / V8 字符串 |
+| `buffer` | 内建基础类型，与 `i32` 同类；内存布局与 API 对齐 Node.js `Buffer` |
 | `array<T, N>` | 静态数组 |
 | `vector<T>` | 动态数组 |
 | `map<K, V>` | 哈希映射 |
@@ -145,18 +147,63 @@ type PointList = vector<Point>;
 
 ### 3.1 字符串
 
-- 不可变，Copy-on-Write
+- `string` 是与 `i32`、`bool`、`f64` 同类的内建基础语言类型，不是标准库类
+- 不可变；值和 API 全面对齐 Node.js `String`，内存布局对齐 V8
+- 编码为 UTF-16 代码单元；纯 Latin-1 字符串可用单字节表示
+- `length()` 返回 UTF-16 代码单元数量；索引单位也是 UTF-16 代码单元
+- `s[i]` / `at(i)` / `char_at(i)` 返回长度为 1 的 `string`，不返回 `char`
+- `s[i]` / `at(i)` 越界为运行时错误（Node.js 此处返回 `undefined`，xmcpp 没有 `undefined`）
+- `char_at(i)` 越界返回 `""`，对齐 Node.js；`at(i)` 支持负下标，从末尾计数
+- `char_code_at` / `code_point_at` 越界为运行时错误（Node.js 分别返回 `NaN` / `undefined`）
+- `slice` 负下标从末尾计数，规范化后若 `end <= start` 返回 `""`；`substring` 负下标钳制为 0，且 `start > end` 时交换参数
+- `split("")` 按 UTF-16 代码单元拆分；`limit == 0` 返回空 `vector`
+- `replace` 只替换第一处，`replace_all` 替换全部；替换串支持 Node.js 的 `$$` / `$&` / `` $` `` / `$'`
+- 范围 `for` 按 Unicode 码点产出 `string`，对齐 Node.js `for...of`
+- 表示形式对齐 V8：顺序单字节、顺序双字节、Cons 拼接、Sliced 切片、External、Thin；Cons / Sliced 最小长度 13；xmcpp 仍用引用计数，不用 V8 追踪式 GC
 - 支持模板字符串 `` `Hello ${name}` ``（`${expr}` 求值并转换为字符串，可跨行）
 - 不提供数字到字符串的隐式 `+` 转换；使用模板字符串或 `string(x)`
-- 内建常用方法：
-  - `length()` / `byte_length()`
-  - `substring(start, length = -1)`
-  - `contains(sub)` / `starts_with(prefix)` / `ends_with(suffix)` / `index_of(sub)`
-  - `split(sep)` / `trim()` / `to_lower()` / `to_upper()` / `replace(old, new)`
-- 索引 `s[i]` 返回 `char`（只读），索引单位为 Unicode 码点；越界为运行时错误
+- `string` 句柄可为 `nil`（xmcpp 引用模型）；这与 `i32` 不同
+- 内建方法对齐 Node.js，名称使用 xmcpp 的 `snake_case`：
+  - 静态：`string.from_char_code`、`string.from_code_point`、`string.raw`
+  - 访问：`length()`、`at()`、`char_at()`、`char_code_at()`、`code_point_at()`
+  - 查找：`includes()`、`starts_with()`、`ends_with()`、`index_of()`、`last_index_of()`
+  - 截取：`slice()`、`substring(start, end)`、`split()`、`concat()`
+  - 变换：`trim()`、`trim_start()`、`trim_end()`、`to_lower_case()`、`to_upper_case()`、`to_locale_lower_case()`、`to_locale_upper_case()`、`normalize()`、`pad_start()`、`pad_end()`、`repeat()`、`replace()`、`replace_all()`
+  - 其它：`locale_compare()`、`is_well_formed()`、`to_well_formed()`、`to_string()`、`value_of()`
+- `string.raw(parts, ...subs)` 对应 Node.js `String.raw`；语言没有标签模板，因此显式传入原始片段
+- `locale_compare` / `to_locale_*` 使用进程默认 locale；v0.3 不提供额外 locale 参数
+- 不提供已废弃的 HTML 包装方法，也不提供 `substr` / `byte_length` / `contains`
+- 正则方法 `match` / `match_all` / `search`，以及 `replace` / `split` 的正则重载、函数替换器，等到语言具备正则类型后再提供
 - 可安全跨 goroutine 共享
+- 详见 `language-spec.md` §4.4。
 
-### 3.2 数组与集合
+### 3.2 Buffer
+
+- `buffer` 是与 `i32`、`string` 同类的内建基础语言类型，不是标准库类
+- 可变、定长字节序列；内存布局、编码与函数全面对齐 Node.js `Buffer`
+- 句柄复制后共享视图；`subarray` 与原 buffer 共享底层字节；`buffer.from(buf)` 复制字节
+- `length()` 返回字节数；`buf[i]` 读写一个字节，取值 `0..=255`；越界读写为运行时错误（Node.js 读越界返回 `undefined`、写越界忽略，xmcpp 没有 `undefined`）
+- `at(i)` 返回一个 `byte`；负下标从末尾计数，对齐 `Uint8Array.prototype.at`
+- 向 `buf[i]` 写入整数时保存 `value & 255`，对齐 Node.js
+- 范围 `for` 按字节产出 `byte`，对齐 Node.js `for...of`
+- 默认编码 `"utf8"`；支持 Node.js 的 `utf8` / `utf16le` / `ucs2` / `latin1` / `binary` / `ascii` / `base64` / `base64url` / `hex` 及其别名
+- 布局：buffer 句柄保存 backing 指针、`byteOffset`、`length`；backing store 保存字节。对应 Node.js `ArrayBuffer` 视图模型；xmcpp 仍用引用计数
+- `alloc` 独立分配并填零，不使用池；`alloc_unsafe` / `from` / `concat` 在 `size < pool_size / 2` 时使用内部池，默认 `pool_size` 为 `65536`；`alloc_unsafe_slow` 不使用池
+- `alloc_unsafe` / `alloc_unsafe_slow` 可选 `alignment`，对齐 Node.js v26.8.0
+- `==` 按字节比较，等价于 `equals`；排序按无符号字节字典序，等价于 `compare`
+- 不提供 `buffer` 与 `string` 的隐式转换；使用 `buffer.from(s)` 与 `buf.to_string()`
+- `println(buf)` 打印 Node.js inspect 形式 `<Buffer xx xx ...>`，默认最多 50 字节
+- 方法名使用 `snake_case`；Node.js 属性改为方法，例如 `length()`、`byte_offset()`
+- 静态方法对齐 Node.js：`alloc`、`alloc_unsafe`、`alloc_unsafe_slow`、`from`、`concat`、`compare`、`byte_length`、`string_length`、`copy_bytes_from`、`is_buffer`、`is_encoding`、`is_ascii`、`is_utf8`、`is_latin1`、`atob`、`btoa`、`transcode`，以及常量 `pool_size`、`max_length`、`max_string_length`、`inspect_max_bytes`
+- 实例方法对齐 Node.js `Buffer` / `Uint8Array`：索引与 `at`、`set`、`compare`、`copy`、`equals`、`fill`、`includes`、`index_of`、`last_index_of`、`subarray`、`reverse`、`swap16` / `swap32` / `swap64`、`to_string`、`to_json`、`write`、按编码的 `*_slice` / `*_write`，以及全部 `read_*` / `write_*` 数值方法（含 64 位整数与 float/double）
+- `includes` / `index_of` / `last_index_of` 支持 `start`、`end` 与 encoding；负 `start` 从末尾计数
+- 不提供已废弃的 `new Buffer(...)`、`slice`、`parent`
+- 不提供用户侧 `ArrayBuffer` / `Uint8Array`、`Blob` / `File`、`keys` / `values` / `entries` 迭代器对象
+- `buffer` 句柄可为 `nil`（xmcpp 引用模型）；这与 `i32` 不同
+- `buffer` 可变；跨 goroutine 共享时需同步，或先复制
+- 详见 `language-spec.md` §4.5。
+
+### 3.3 数组与集合
 
 - 静态数组 `array<T, N>`：编译期固定长度，无 `push`/`pop`
 - 动态数组 `vector<T>`：`push`、`pop`、`size`、`resize`、`clear`、`contains`、`map`、`filter`、`for_each`、`clone`
@@ -164,9 +211,9 @@ type PointList = vector<Point>;
 - `set<T>`：`insert`、`contains`、`remove`、`size`、`clear`
 - 遍历统一使用 C++ 风格 `for (auto x : container)`；`map` 遍历项包含 `.key` / `.value`（可按 `auto [k, v]` 解构）；`map`/`set` 遍历顺序未定义
 - 集合均为堆分配引用类型；`clone()` 复制容器结构
-- 详细 API 见 `language-spec.md` §4.5。
+- 详细 API 见 `language-spec.md` §4.6。
 
-### 3.3 枚举（不可变 + 可遍历）
+### 3.4 枚举（不可变 + 可遍历）
 
 枚举值在定义后不可修改。
 
@@ -252,7 +299,7 @@ for (auto s : Status) {
 - `switch` 支持枚举分支；重复的 `case` 为编译错误
 - 枚举可用作函数参数、返回值和重载区分类型；与普通类型一样按值传递
 
-### 3.4 常量（不可修改）
+### 3.5 常量（不可修改）
 
 ```xmcpp
 const i32 MAX_SIZE = 100;
@@ -335,14 +382,14 @@ println(cinfo.name());                 // "MAX_SIZE"
 
 ---
 
-### 3.5 optional<T> 与 unknown
+### 3.6 optional<T> 与 unknown
 
 - `optional<T>`：持有类型 `T` 的值或为空；`optional<T>{value}`、`optional<T>{}` 或 `nil` 表示空
 - 方法：`has_value() -> bool`、`value() -> T`（空时运行时错误）、`value_or(default) -> T`
 - 条件中为真当且仅当有值；支持 `opt ?? default`；与 `nil` 可比较
 - `unknown`：可持有任意类型的引用类型；`x.is<T>() -> bool`、`x.as<T>() -> optional<T>`（类型不匹配时为空）
 - `T(x)` 从 `unknown` 转换要求动态类型匹配，否则运行时错误
-- 详见 `language-spec.md` §4.6、§4.7。
+- 详见 `language-spec.md` §4.7、§4.8。
 
 ---
 
@@ -350,9 +397,9 @@ println(cinfo.name());                 // "MAX_SIZE"
 
 - 所有用户数据在堆上（包括局部变量、临时值、引用类型参数与返回值）；调用栈只保存控制信息与引用句柄
 - 值类型：`bool`、定宽整数、`byte`、`char`、`f64`，具有值语义；实现可在证明安全时放入寄存器或内联
-- 引用类型：`string`、`decimal`、`array`、`vector`、`map`、`set`、`optional`、`unknown`、`chan<T>`、`struct`/`class` 对象、接口、函数引用、lambda；复制引用会递增引用计数，赋值/传参复制句柄（对象共享）
+- 引用类型：`string`、`buffer`、`decimal`、`array`、`vector`、`map`、`set`、`optional`、`unknown`、`chan<T>`、`struct`/`class` 对象、接口、函数引用、lambda；复制引用会递增引用计数，赋值/传参复制句柄（对象共享）
 - 引用计数管理引用类型（智能指针风格）；引用计数为 0 时释放对象
-- `string` 不可变 + Copy-on-Write；容器可变且按引用共享，提供 `clone()`
+- `string` 不可变，堆表示对齐 V8（顺序、Cons、Sliced 等）；`buffer` 可变，布局对齐 Node.js `Buffer` 视图与分配池；容器可变且按引用共享，提供 `clone()`
 - 线程本地分配（参考 tcmalloc）；跨线程共享对象时引用计数为原子操作
 - 函数参数一律传值（值类型复制值；引用类型复制引用句柄；指针复制指针值）
 - 引用计数不自动处理循环引用（v0.3 明确为已知限制，后续可加弱引用或周期检测）
@@ -457,7 +504,7 @@ println(cinfo.name());                 // "MAX_SIZE"
 - `if (auto n = expr)` 条件声明：`expr` 为 `optional<T>` 时，`n` 在真分支中为解包后的 `T`；否则 `n` 为 `expr` 的类型
 - `while (cond) { ... }`、`do { ... } while (cond);`
 - 传统 `for (init; cond; step) { ... }` 与范围 `for (auto x : container) { ... }`
-- 范围 `for` 支持 `array`、`vector`、`map`（项含 `.key`/`.value`）、`set`、`string`、范围表达式（`a..b`、`a..=b`）和枚举（声明顺序）
+- 范围 `for` 支持 `array`、`vector`、`map`（项含 `.key`/`.value`）、`set`、`string`（按码点产出 `string`）、`buffer`（按字节产出 `byte`）、范围表达式（`a..b`、`a..=b`）和枚举（声明顺序）
 - `switch (expr) { case v: ...; default: ... }`：支持整数和枚举；`case` 值为编译期常量且唯一；不会隐式贯穿（无 fallthrough）；`break` 退出 `switch`
 - `continue` 仅可用于循环；`break` 跳出最近循环/`switch`/普通块；`out;` / `out label;` 跳出最近/指定标签的 `{}` 块
 - 多返回值：`[T1, T2, ...] f(...)` + `return [v1, v2, ...]`，用 `auto [r1, r2] = f(...)` 解构接收
@@ -589,10 +636,12 @@ export T process<T>(T value) {
 - Go 风格：`T(value)`；显式转换，不相关类型之间不隐式转换
 - 数值转换遵循截断（向零）/常规舍入规则；整数字面量必须适配目标类型
 - 字符串与数字之间解析或格式化；非法解析为运行时错误
+- `string(x)` 转换基础类型（含 `char`）、枚举和字符串；`char(s)` 要求 `s` 是单码点 `string`
+- `buffer` 与 `string` 不隐式互转；使用 `buffer.from(s)` 与 `buf.to_string()`
 - `i32(enum_value)` 将 `i32` 底层枚举转为底层整数
 - 从 `unknown` 转换要求动态类型匹配，否则运行时错误；也可用 `x.is<T>()` / `x.as<T>()`
 - 数值类型不可隐式转 `bool`；整数拓宽在无损时可隐式，窄化为显式转换
-- 详见 `language-spec.md` §4.10。
+- 详见 `language-spec.md` §4.11。
 
 ---
 
@@ -816,7 +865,7 @@ void main() {
 - `std.console`：控制台对象与标准流（`Console`、`ConsoleFile`、`std_in`/`std_out`/`std_err`、终端检测、清屏）
 - `std.fs`：文件操作；`File`、`open(path, mode="r")`、`readFile(path)`、`writeFile(path, data)`；`File` 方法 `read_all()`、`read_line()`、`write(s)`、`close()`；失败抛出实现 `error` 的 `FileError`
 - `std.math`：常用数学函数（`abs`、`min`、`max`、`sqrt`、`pow`、`sin`、`cos`、`tan`、`floor`、`ceil`、`round`，常量 `PI`）
-- `std.string`：字符串工具（未内建部分）
+- `std.string`：字符串工具（Node.js `String` 未覆盖的辅助函数，如 `is_blank`、`join`）
 - `std.collections`：额外集合算法（`sort`、`reverse`、`find` 等）
 - `std.json`：基于反射与字段 tag 的 JSON 序列化/反序列化（`to_json`、`from_json<T>`）
 - `std.http`：HTTP 客户端（如 `http.get(url) -> Response`；阻塞调用，挂起当前 goroutine；v0.2 可选/规划）
@@ -1057,7 +1106,7 @@ for (auto i : 0..=10) {               // 0 到 10（含）
 ```xmcpp
 auto s = "  Hello World  "
     .trim()
-    .to_lower()
+    .to_lower_case()
     .replace("world", "xmcpp");
 ```
 
@@ -1343,3 +1392,5 @@ hi
 2027-01-01 语法补充：类型别名明确为 C++ 真别名；`struct` 增加全 public 成员方法/构造/模板且方法非虚、不支持派生；`class` 用 `impl:` 实现接口并保持单继承；接口用于编译器检查方法是否实现，接口声明本身不生成方法实现，并支持接口类型变量、参数、返回值和字段；`class`/`struct` 增加在构造函数之前执行的 `init` 块。审核修复：`error` 必须 `impl: error`；派生类继承基类接口；接口方法按完整签名匹配；声明构造函数后的 `struct` 不再使用聚合初始化。
 原有核心设计（无头文件、全堆、引用计数、goroutine、channel、反射、装饰器、tag 等）均保留。
 2027-01-01 并发调整：去掉 Node.js 风格的 `async` / `await` / `Promise`，并发关键字与 Go 一致，改为 `go` / `chan` / `select`。调度与初始线程也完全按 Go：G-M-P、`GOMAXPROCS`、启动时只有主线程、额外线程按需创建。
+2027-01-02 字符串调整：`string` 明确为与 `i32` 同类的内建基础类型；内存布局、编码与字符串函数全面对齐 Node.js / V8。
+2027-01-02 Buffer 调整：`buffer` 明确为与 `i32` 同类的内建基础类型；内存布局、编码与 Buffer 函数全面对齐 Node.js `Buffer`。

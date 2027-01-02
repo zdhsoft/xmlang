@@ -414,7 +414,7 @@ func (p *Parser) looksLikeMethod() bool {
 	if i >= len(p.toks) {
 		return false
 	}
-	if lexer.IsTypeKeyword(p.toks[i].Kind) || p.toks[i].Kind == lexer.TokIdent || p.toks[i].Kind == lexer.TokPromise {
+	if lexer.IsTypeKeyword(p.toks[i].Kind) || p.toks[i].Kind == lexer.TokIdent {
 		i++
 	} else {
 		return false
@@ -881,10 +881,6 @@ func (p *Parser) parseFuncOrVarDecl(exported bool, decorators []ast.Decorator) a
 	mods := ast.FuncDecl{}
 	for {
 		switch p.tok().Kind {
-		case lexer.TokAsync:
-			mods.Async = true
-			p.pos++
-			continue
 		case lexer.TokStatic:
 			mods.Static = true
 			p.pos++
@@ -1102,8 +1098,39 @@ func (p *Parser) parseTypeRef() *ast.TypeRef {
 		tr.Kind = ast.TypeNamed
 		tr.Name = xm.U(start.IntVal)
 		return p.typeSuffixes(tr)
+	case lexer.TokRecv:
+		// `<-chan<T>`
+		p.pos++
+		if !p.at(lexer.TokChan) {
+			t := p.tok()
+			p.errorf(t.Pos.Line, t.Pos.Col, "expected chan after <- in type")
+			tr.Kind = ast.TypeNamed
+			tr.Name = "?"
+			return tr
+		}
+		p.pos++
+		tr.Kind = ast.TypeNamed
+		tr.Name = "<-chan"
+		if p.at(lexer.TokLt) {
+			args, _ := p.parseTypeArgs()
+			tr.Args = args
+		}
+		return p.typeSuffixes(tr)
+	case lexer.TokChan:
+		p.pos++
+		tr.Kind = ast.TypeNamed
+		if p.eat(lexer.TokRecv) {
+			tr.Name = "chan<-"
+		} else {
+			tr.Name = "chan"
+		}
+		if p.at(lexer.TokLt) {
+			args, _ := p.parseTypeArgs()
+			tr.Args = args
+		}
+		return p.typeSuffixes(tr)
 	}
-	if !(lexer.IsTypeKeyword(start.Kind) || start.Kind == lexer.TokIdent || start.Kind == lexer.TokPromise || start.Kind == lexer.TokIntType || start.Kind == lexer.TokUintType) {
+	if !(lexer.IsTypeKeyword(start.Kind) || start.Kind == lexer.TokIdent || start.Kind == lexer.TokIntType || start.Kind == lexer.TokUintType) {
 		t := p.tok()
 		p.errorf(t.Pos.Line, t.Pos.Col, "expected type, got %s", p.describe(t))
 		tr.Kind = ast.TypeNamed
@@ -1223,7 +1250,7 @@ func (p *Parser) typeArgStartAt(start int) bool {
 		case lexer.TokInt:
 			// 允许 `array<i32, 4>` 这样的数字泛型参数。
 		default:
-			if !lexer.IsTypeKeyword(k) && k != lexer.TokPromise {
+			if !lexer.IsTypeKeyword(k) && k != lexer.TokRecv {
 				return false
 			}
 		}

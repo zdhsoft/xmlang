@@ -47,6 +47,8 @@ xmlang/
 ├── examples/                   # 示例程序
 │   ├── hello.xmcpp
 │   ├── fibonacci.xmcpp
+│   ├── string.xmcpp
+│   ├── buffer.xmcpp
 │   ├── sugar_demo.xmcpp
 │   └── import_demo/
 │       ├── main.xmcpp

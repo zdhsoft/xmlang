@@ -15,7 +15,7 @@ public:
             i32 idx = buf.index_of(delim);
             if (idx >= 0) {
                 acc += buf.substring(0, idx + delim.length());
-                buf = buf.substring(idx + delim.length(), buf.length() - idx - delim.length());
+                buf = buf.substring(idx + delim.length(), buf.length());
                 return acc;
             }
             acc += buf;

@@ -26,6 +26,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Type info and reference counting                                    */
@@ -95,6 +98,8 @@ enum {
     XM_TYPE_STRING = 16,
     XM_TYPE_DECIMAL = 17,
     XM_TYPE_UNKNOWN = 18,
+    XM_TYPE_BUFFER = 28,
+    XM_TYPE_CHAN = 29,
     XM_TYPE_POINTER = 26,
     XM_TYPE_USER_BASE = 100
 };
@@ -206,182 +211,22 @@ void xm_method_missing(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* UTF-8 string                                                        */
+/* Node.js / V8 string                                                 */
 /* ------------------------------------------------------------------ */
 
-typedef struct XmString {
+typedef struct XmString XmString;
+struct XmString {
     XmHeader h;
-    int64_t len;      /* Unicode code points */
-    int64_t byte_len; /* UTF-8 bytes */
-    char *data;
-} XmString;
-
-static int64_t utf8_len(const char *s, int64_t n) {
-    int64_t c = 0;
-    for (int64_t i = 0; i < n; i++) {
-        if (((unsigned char)s[i] & 0xC0) != 0x80) {
-            c++;
-        }
-    }
-    return c;
-}
-
-static void xm_string_dtor(void *p) {
-    XmString *s = (XmString *)p;
-    free(s->data);
-    s->data = NULL;
-}
-
-XmTypeInfo xm_ti_string = {
-    "string", XM_TYPE_STRING, XM_KIND_BUILTIN, -1, NULL, 0, xm_string_dtor, NULL, 0
+    int64_t len;      /* UTF-16 code units */
+    int64_t byte_len; /* UTF-8 cache bytes */
+    char *data;       /* UTF-8 cache */
+    uint16_t *u16;
+    uint8_t *u8;
+    uint8_t kind;
+    XmString *left;
+    XmString *right;
+    int32_t offset;
 };
-
-XmString *xm_str_new(const char *data, int64_t byte_len) {
-    if (byte_len < 0) {
-        byte_len = strlen(data);
-    }
-    XmString *s = (XmString *)xm_alloc((int64_t)sizeof(XmString), &xm_ti_string);
-    s->byte_len = byte_len;
-    s->len = utf8_len(data, byte_len);
-    s->data = (char *)malloc((size_t)byte_len + 1);
-    if (!s->data) {
-        xm_fatal("out of memory");
-    }
-    if (byte_len > 0) {
-        memcpy(s->data, data, (size_t)byte_len);
-    }
-    s->data[byte_len] = '\0';
-    return s;
-}
-
-XmString *xm_str_new_cstr(const char *s) { return xm_str_new(s, (int64_t)strlen(s)); }
-
-static XmString *xm_str_cstr(const char *s) {
-    if (!s) {
-        s = "";
-    }
-    return xm_str_new(s, (int64_t)strlen(s));
-}
-
-static const char *str_data_or_fatal(XmString *s) {
-    if (!s) {
-        xm_fatal("nil string");
-    }
-    return s->data ? s->data : "";
-}
-
-int64_t xm_str_len(XmString *s) {
-    if (!s) xm_fatal("nil string");
-    return s->len;
-}
-
-int64_t xm_str_byte_len(XmString *s) {
-    if (!s) xm_fatal("nil string");
-    return s->byte_len;
-}
-
-XmString *xm_str_concat(XmString *a, XmString *b) {
-    const char *da = str_data_or_fatal(a);
-    const char *db = str_data_or_fatal(b);
-    int64_t na = a->byte_len, nb = b->byte_len;
-    char *buf = (char *)malloc((size_t)(na + nb) + 1);
-    if (!buf) xm_fatal("out of memory");
-    memcpy(buf, da, (size_t)na);
-    memcpy(buf + na, db, (size_t)nb);
-    buf[na + nb] = '\0';
-    XmString *r = xm_str_new(buf, na + nb);
-    free(buf);
-    return r;
-}
-
-int64_t xm_str_eq(XmString *a, XmString *b) {
-    if (a == b) return 1;
-    if (!a || !b) return 0;
-    if (a->byte_len != b->byte_len) return 0;
-    return memcmp(a->data, b->data, (size_t)a->byte_len) == 0;
-}
-
-int64_t xm_str_cmp(XmString *a, XmString *b) {
-    if (a == b) return 0;
-    if (!a) return -1;
-    if (!b) return 1;
-    int64_t n = a->byte_len < b->byte_len ? a->byte_len : b->byte_len;
-    int r = memcmp(a->data, b->data, (size_t)n);
-    if (r < 0) return -1;
-    if (r > 0) return 1;
-    if (a->byte_len < b->byte_len) return -1;
-    if (a->byte_len > b->byte_len) return 1;
-    return 0;
-}
-
-static int64_t utf8_offset_of_cp(const char *s, int64_t byte_len, int64_t cp_idx) {
-    int64_t cp = 0;
-    for (int64_t i = 0; i < byte_len; i++) {
-        if (((unsigned char)s[i] & 0xC0) != 0x80) {
-            if (cp == cp_idx) return i;
-            cp++;
-        }
-    }
-    return byte_len;
-}
-
-int64_t xm_str_char_at(XmString *s, int64_t index) {
-    if (!s) xm_fatal("nil string");
-    if (index < 0 || index >= s->len) xm_fatal("string index out of range");
-    int64_t off = utf8_offset_of_cp(s->data, s->byte_len, index);
-    unsigned char c = (unsigned char)s->data[off];
-    int64_t cp = 0;
-    int extra = 0;
-    if (c < 0x80) { cp = c; extra = 0; }
-    else if ((c >> 5) == 0x6) { cp = c & 0x1F; extra = 1; }
-    else if ((c >> 4) == 0xE) { cp = c & 0x0F; extra = 2; }
-    else if ((c >> 3) == 0x1E) { cp = c & 0x07; extra = 3; }
-    else { cp = c; }
-    for (int i = 1; i <= extra && off + i < s->byte_len; i++) {
-        cp = (cp << 6) | ((unsigned char)s->data[off + i] & 0x3F);
-    }
-    return cp;
-}
-
-XmString *xm_str_substring(XmString *s, int64_t start, int64_t length) {
-    if (!s) xm_fatal("nil string");
-    if (start < 0) start = 0;
-    if (start > s->len) start = s->len;
-    int64_t end = s->len;
-    if (length >= 0) {
-        end = start + length;
-        if (end > s->len) end = s->len;
-    }
-    int64_t so = utf8_offset_of_cp(s->data, s->byte_len, start);
-    int64_t eo = utf8_offset_of_cp(s->data, s->byte_len, end);
-    return xm_str_new(s->data + so, eo - so);
-}
-
-int64_t xm_str_contains(XmString *s, XmString *sub) {
-    if (!s || !sub) xm_fatal("nil string");
-    if (sub->byte_len == 0) return 1;
-    return strstr(s->data, sub->data) != NULL;
-}
-
-int64_t xm_str_starts_with(XmString *s, XmString *p) {
-    if (!s || !p) xm_fatal("nil string");
-    if (p->byte_len > s->byte_len) return 0;
-    return memcmp(s->data, p->data, (size_t)p->byte_len) == 0;
-}
-
-int64_t xm_str_ends_with(XmString *s, XmString *p) {
-    if (!s || !p) xm_fatal("nil string");
-    if (p->byte_len > s->byte_len) return 0;
-    return memcmp(s->data + s->byte_len - p->byte_len, p->data, (size_t)p->byte_len) == 0;
-}
-
-int64_t xm_str_index_of(XmString *s, XmString *sub) {
-    if (!s || !sub) xm_fatal("nil string");
-    if (sub->byte_len == 0) return 0;
-    char *pos = strstr(s->data, sub->data);
-    if (!pos) return -1;
-    return utf8_len(s->data, (int64_t)(pos - s->data));
-}
 
 /* forward vector declarations */
 typedef struct XmVector {
@@ -398,104 +243,12 @@ static void xm_vector_dtor(void *p);
 
 XmVector *xm_vec_new(int64_t elem_size, int64_t elem_ref);
 void xm_vec_push(XmVector *v, const void *val);
+void *xm_vec_get(XmVector *v, int64_t idx);
 
-XmVector *xm_str_split(XmString *s, XmString *sep) {
-    if (!s || !sep) xm_fatal("nil string");
-    XmVector *v = xm_vec_new((int64_t)sizeof(void *), 1);
-    /* Simple split including empty separator behaviour: split by one char if
-       sep has multiple bytes, match exact bytes. */
-    const char *data = s->data;
-    int64_t blen = s->byte_len;
-    if (sep->byte_len == 0) {
-        int64_t start = 0;
-        for (int64_t i = 0; i <= blen; i++) {
-            if (i == blen || ((data[i] & 0xC0) != 0x80 && i > start)) {
-                XmString *part = xm_str_new(data + start, i - start);
-                xm_vec_push(v, &part);
-                xm_release(part);
-                start = i;
-            }
-        }
-        return v;
-    }
-    int64_t start = 0;
-    for (int64_t i = 0; i + sep->byte_len <= blen; ) {
-        if (memcmp(data + i, sep->data, (size_t)sep->byte_len) == 0) {
-            XmString *part = xm_str_new(data + start, i - start);
-            xm_vec_push(v, &part);
-            xm_release(part);
-            i += sep->byte_len;
-            start = i;
-        } else {
-            i++;
-        }
-    }
-    XmString *last = xm_str_new(data + start, blen - start);
-    xm_vec_push(v, &last);
-    xm_release(last);
-    return v;
-}
+const char *xm_str_utf8(XmString *s);
+int64_t xm_str_utf8_len(XmString *s);
 
-XmString *xm_str_trim(XmString *s) {
-    if (!s) xm_fatal("nil string");
-    int64_t start = 0, end = s->byte_len;
-    while (start < end && isspace((unsigned char)s->data[start])) start++;
-    while (end > start && isspace((unsigned char)s->data[end - 1])) end--;
-    return xm_str_new(s->data + start, end - start);
-}
-
-XmString *xm_str_to_lower(XmString *s) {
-    if (!s) xm_fatal("nil string");
-    XmString *r = xm_str_new(s->data, s->byte_len);
-    for (int64_t i = 0; i < r->byte_len; i++) {
-        unsigned char c = (unsigned char)r->data[i];
-        if (c >= 'A' && c <= 'Z') r->data[i] = (char)(c + 32);
-    }
-    return r;
-}
-
-XmString *xm_str_to_upper(XmString *s) {
-    if (!s) xm_fatal("nil string");
-    XmString *r = xm_str_new(s->data, s->byte_len);
-    for (int64_t i = 0; i < r->byte_len; i++) {
-        unsigned char c = (unsigned char)r->data[i];
-        if (c >= 'a' && c <= 'z') r->data[i] = (char)(c - 32);
-    }
-    return r;
-}
-
-XmString *xm_str_replace(XmString *s, XmString *old, XmString *nw) {
-    if (!s || !old || !nw) xm_fatal("nil string");
-    if (old->byte_len == 0) return xm_str_new(s->data, s->byte_len);
-    size_t cap = (size_t)s->byte_len * 2 + 16;
-    char *buf = (char *)malloc(cap);
-    if (!buf) xm_fatal("out of memory");
-    size_t out = 0;
-    int64_t i = 0;
-    while (i < s->byte_len) {
-        if (i + old->byte_len <= s->byte_len &&
-            memcmp(s->data + i, old->data, (size_t)old->byte_len) == 0) {
-            while (out + (size_t)nw->byte_len + 1 > cap) {
-                cap *= 2;
-                buf = (char *)realloc(buf, cap);
-                if (!buf) xm_fatal("out of memory");
-            }
-            memcpy(buf + out, nw->data, (size_t)nw->byte_len);
-            out += (size_t)nw->byte_len;
-            i += old->byte_len;
-        } else {
-            if (out + 2 > cap) {
-                cap *= 2;
-                buf = (char *)realloc(buf, cap);
-                if (!buf) xm_fatal("out of memory");
-            }
-            buf[out++] = s->data[i++];
-        }
-    }
-    XmString *r = xm_str_new(buf, (int64_t)out);
-    free(buf);
-    return r;
-}
+#include "string.c"
 
 XmString *xm_str_from_i64(int64_t v) {
     char buf[32];
@@ -555,8 +308,9 @@ int64_t xm_str_to_i64(XmString *s) {
     if (!s) xm_fatal("nil string");
     errno = 0;
     char *end = NULL;
-    long long v = strtoll(s->data, &end, 10);
-    if (errno != 0 || end == s->data || *end != '\0') {
+    const char *sd = xm_str_utf8(s);
+    long long v = strtoll(sd, &end, 10);
+    if (errno != 0 || end == sd || *end != '\0') {
         xm_fatal("invalid integer string");
     }
     return (int64_t)v;
@@ -566,8 +320,9 @@ uint64_t xm_str_to_u64(XmString *s) {
     if (!s) xm_fatal("nil string");
     errno = 0;
     char *end = NULL;
-    unsigned long long v = strtoull(s->data, &end, 10);
-    if (errno != 0 || end == s->data || *end != '\0' || s->data[0] == '-') {
+    const char *sd = xm_str_utf8(s);
+    unsigned long long v = strtoull(sd, &end, 10);
+    if (errno != 0 || end == sd || *end != '\0' || sd[0] == '-') {
         xm_fatal("invalid unsigned integer string");
     }
     return (uint64_t)v;
@@ -577,8 +332,9 @@ double xm_str_to_f64(XmString *s) {
     if (!s) xm_fatal("nil string");
     errno = 0;
     char *end = NULL;
-    double v = strtod(s->data, &end);
-    if (errno != 0 || end == s->data || *end != '\0') {
+    const char *sd = xm_str_utf8(s);
+    double v = strtod(sd, &end);
+    if (errno != 0 || end == sd || *end != '\0') {
         xm_fatal("invalid float string");
     }
     return v;
@@ -626,7 +382,7 @@ XmDecimal *xm_dec_from_i64(int64_t v) {
 
 XmDecimal *xm_dec_from_str(XmString *s) {
     if (!s) xm_fatal("nil decimal string");
-    const char *p = s->data;
+    const char *p = xm_str_utf8(s);
     int neg = 0;
     if (*p == '+' || *p == '-') {
         neg = (*p == '-');
@@ -1462,9 +1218,11 @@ void xm_repl_print_quoted(XmString *s) {
         return;
     }
     fputc('"', f);
-    if (s->data) {
-        for (int64_t i = 0; i < s->byte_len; i++) {
-            unsigned char c = (unsigned char)s->data[i];
+    const char *sd = xm_str_utf8(s);
+    int64_t sblen = xm_str_utf8_len(s);
+    if (sd) {
+        for (int64_t i = 0; i < sblen; i++) {
+            unsigned char c = (unsigned char)sd[i];
             switch (c) {
                 case '"': fputs("\\\"", f); break;
                 case '\\': fputs("\\\\", f); break;
@@ -1505,6 +1263,10 @@ XmString *xm_obj_to_string(void *obj) {
             return (XmString *)res;
         }
     }
+    if (ti && ti->type_id == XM_TYPE_BUFFER) {
+        extern XmString *xm_buf_inspect(void *b);
+        return xm_buf_inspect(obj);
+    }
     const char *name = ti && ti->name ? ti->name : "object";
     return xm_str_cstr(name);
 }
@@ -1515,7 +1277,7 @@ void xm_print_str(XmString *s, int64_t to_err) {
         write_all(f, "nil", 3);
         return;
     }
-    write_all(f, s->data, (size_t)s->byte_len);
+    write_all(f, xm_str_utf8(s), (size_t)xm_str_utf8_len(s));
 }
 
 void xm_print_i64(int64_t v, int64_t to_err) {
@@ -1603,7 +1365,7 @@ void xm_box_to_string_print(XmBox *b, int64_t to_err) {
 			if (bti && bti->kind == XM_KIND_ENUM) {
 				XmString *s = xm_enum_name(b->type_id, b->i);
 				if (s) {
-					if (s->data && s->byte_len > 0) {
+					if (xm_str_utf8_len(s) > 0) {
 						xm_print_str(s, to_err);
 					}
 					xm_release(s);
@@ -1617,6 +1379,9 @@ void xm_box_to_string_print(XmBox *b, int64_t to_err) {
                     xm_print_str((XmString *)b->obj, to_err);
                 } else if (ti == &xm_ti_decimal) {
                     xm_print_dec((XmDecimal *)b->obj, to_err);
+                } else if (ti && ti->type_id == XM_TYPE_BUFFER) {
+                    extern void xm_print_buf(void *buf, int64_t err);
+                    xm_print_buf(b->obj, to_err);
                 } else {
                     xm_print_obj(b->obj, to_err);
                 }
@@ -1804,7 +1569,7 @@ void xm_throw(void *exc) {
         XmString *s = xm_obj_to_string(exc);
         fprintf(stderr, "uncaught exception: ");
         if (s) {
-            fwrite(s->data, 1, (size_t)s->byte_len, stderr);
+            fwrite(xm_str_utf8(s), 1, (size_t)xm_str_utf8_len(s), stderr);
         }
         fprintf(stderr, "\n");
         fflush(stderr);
@@ -2039,13 +1804,14 @@ XmString *runtime_stderr_name(void) { return xm_str_cstr("/dev/stderr"); }
 
 int64_t runtime_write(int64_t fd, XmString *data, int64_t offset) {
     if (!data) return -22;
-    if (xm_repl_muted && (fd == 1 || fd == 2)) return data->byte_len;
+    const char *u8 = xm_str_utf8(data);
+    int64_t len = xm_str_utf8_len(data);
+    if (xm_repl_muted && (fd == 1 || fd == 2)) return len;
     if (offset < 0) return -22;
-    int64_t len = data->byte_len;
     if (offset > len) return -22;
     int64_t total = 0;
     while (offset + total < len) {
-        ssize_t n = write((int)fd, data->data + offset + total, (size_t)(len - offset - total));
+        ssize_t n = write((int)fd, u8 + offset + total, (size_t)(len - offset - total));
         if (n < 0) {
             if (errno == EINTR) continue;
             return -errno;
@@ -2086,8 +1852,8 @@ void runtime_exit(int64_t code) {
 }
 
 int64_t runtime_open(XmString *path, XmString *mode) {
-    if (!path || !path->data) return -22;
-    const char *m = (mode && mode->data) ? mode->data : "r";
+    if (!path) return -22;
+    const char *m = mode ? xm_str_utf8(mode) : "r";
     int flags = O_RDONLY;
     if (strcmp(m, "w") == 0 || strcmp(m, "write") == 0) {
         flags = O_WRONLY | O_CREAT | O_TRUNC;
@@ -2098,7 +1864,7 @@ int64_t runtime_open(XmString *path, XmString *mode) {
     } else if (strcmp(m, "w+") == 0) {
         flags = O_RDWR | O_CREAT | O_TRUNC;
     }
-    int fd = open(path->data, flags, 0644);
+    int fd = open(xm_str_utf8(path), flags, 0644);
     if (fd < 0) return -errno;
     return fd;
 }
@@ -2146,8 +1912,8 @@ int64_t runtime_write_all(int64_t fd, XmString *data) {
 }
 
 int64_t runtime_exists(XmString *path) {
-    if (!path || !path->data) return 0;
-    return access(path->data, F_OK) == 0 ? 1 : 0;
+    if (!path) return 0;
+    return access(xm_str_utf8(path), F_OK) == 0 ? 1 : 0;
 }
 
 double runtime_sqrt(double x) { return sqrt(x); }
@@ -2423,7 +2189,7 @@ XmString *xm_enum_name(int64_t type_id, int64_t value) {
 
 XmString *xm_enum_to_string(int64_t type_id, int64_t value) {
     XmString *s = xm_enum_name(type_id, value);
-    if (s && s->byte_len > 0) return s;
+    if (s && xm_str_utf8_len(s) > 0) return s;
     if (s) xm_release(s);
     return xm_str_from_i64(value);
 }
@@ -2765,11 +2531,11 @@ static void xm_json_store_parsed(int64_t tid, int64_t elem_size, int64_t elem_re
 
 void runtime_json_fill_seq(XmString *text, void *box) {
     void *obj = xm_json_unbox_obj(box);
-    if (!obj || !text || !text->data) return;
+    if (!obj || !text) return;
     XmTypeInfo *ti = xm_ti_of(obj);
     if (!ti || ti->type_id != 19) return;
     XmVector *v = (XmVector *)obj;
-    const char *s = xm_json_skip_ws(text->data);
+    const char *s = xm_json_skip_ws(xm_str_utf8(text));
     if (*s != '[') return;
     s++;
     while (1) {
@@ -2794,5 +2560,7 @@ void runtime_json_fill_seq(XmString *text, void *box) {
     }
 }
 
-#include "fiber.c"
+#include "sched.c"
+#include "chan.c"
+#include "buffer.c"
 #include "reflect.c"

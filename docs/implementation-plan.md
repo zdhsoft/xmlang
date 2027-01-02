@@ -4,11 +4,11 @@
 
 第一版用 **Go** 实现一个最小可用编译器，能编译并运行简单程序。后续逐步完善，最终用 xmcpp 自举。语言规范见 `language-spec.md`，需求见 `requirements.md`，架构见 `architecture.md`，语法糖脱糖规则见 `syntactic-sugar.md`。
 
-> 当前状态（2027-01-01）：Phase 0-5 已完成；Phase 6 的语言面、标准库、REPL、工具链已落地。并发模型已改为完全对齐 Go 的 goroutine：文档与语法糖使用 `go` / `chan` / `select`，调度与初始线程也按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程）。编译器与运行时仍保留旧的 async/Promise 实现，尚未改到新模型。
+> 当前状态（2027-01-02）：Phase 0-5 已完成；Phase 6 的语言面、标准库、REPL、工具链已落地。并发模型对齐 Go 的 goroutine：`go` / `chan` / `select` 已实现，调度按 `GOMAXPROCS`、启动时只有主线程、额外线程按需创建。`string`、`buffer` 已作为与 `i32` 同类的内建基础类型落地：`string` 对齐 Node.js / V8（UTF-16 代码单元、Cons / Sliced 表示、`String` API），`buffer` 对齐 Node.js `Buffer`（视图布局、分配池、Buffer API）。
 >
-> 已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口、`init`、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链、反射与字段 tag、`std.fs`/`std.math`/`std.string`/`std.collections`/`std.json`（含 `omitempty`）、`FileError`、`xmcpp.toml`。
+> 已实现并验证：真类型别名、`struct` 方法/构造/public/模板、`impl:` 接口、`init`、访问控制、`defer` LIFO、泛型单态化与 `where` 约束、`__LINE__`/`__FUNC__`/`__CLASS__`/`__FILE__`、`optional<struct>` 可选链、反射与字段 tag、`std.fs`/`std.math`/`std.string`/`std.collections`/`std.json`（含 `omitempty`）、`FileError`、`xmcpp.toml`、内建 `string` / `buffer`、`go` / `chan` / `select`。
 >
-> 尚未完成、不计入 Phase 6 收口：goroutine / `chan` / `select` 的编译器与运行时、`std.http`（v0.2 可选）、`std.sync`、Phase 7 自举。
+> 尚未完成、不计入 Phase 6 收口：完整 G-M-P（可增长栈、`sysmon`、netpoller、约 10 ms 抢占）、`std.http`（v0.2 可选）、`std.sync`、Phase 7 自举。
 
 ---
 
@@ -50,7 +50,7 @@
 - [x] 声明：`struct`、`class`（构造/析构/访问控制/单继承/`impl:` 接口）、`interface`、`enum`、类型别名、`init` 块、`struct` 方法与构造
 - [x] 类外成员定义：`ReturnType Class::method(...)`、`Class::Class(...)`、`Class::~Class()`、`ReturnType Class::operator+(...)`
 - [x] 泛型语法与 `where` 约束
-- [ ] `go`/`chan`/`select`、`make`/`close`（文档已对齐；编译器尚未改）
+- [x] `go`/`chan`/`select`、`make`/`close`
 - [x] 字段 tag 与装饰器
 - [x] 生成 AST
 - [x] 单元测试（`compiler/parser/parser_test.go`）
@@ -127,12 +127,14 @@ void main() {
 - [x] 2. 结构体、类（构造/析构/单继承）、接口多实现；补充类外成员函数/构造/析构/运算符重载实现
   - `struct` 可有 public 方法/构造/`init`；接口通过 `impl:` 实现
 - [x] 3. `import` / `export` / 模块解析与多入口构建（`checkMain` 检测多 `main`；`build` 支持逐文件构建）
-- [x] 4. 字符串方法、容器 API 与 `decimal`：字符串方法/容器 API 可用；`decimal` 运行时与 `decimal a = 1.5;`、`decimal` 算术已可用（原 codegen 浮点字面量误把 `double` 转 `ptr` 的缺陷已修复）
+- [x] 4. 字符串方法、容器 API 与 `decimal`：`decimal` 运行时与 `decimal a = 1.5;`、`decimal` 算术已可用（原 codegen 浮点字面量误把 `double` 转 `ptr` 的缺陷已修复）
+- [x] 4b. 按 Node.js / V8 实现 `string`：UTF-16 代码单元、V8 表示形式、完整 `String` API
+- [x] 4c. 按 Node.js `Buffer` 实现内建 `buffer`：视图布局、分配池、完整 Buffer API
 - [x] 5. 指针（Go 风格，无指针运算）与 `optional` / `unknown`：指针与 `unknown.is<T>()` / `unknown.as<T>()` / `unknown.to_string()`、`if (auto x = opt)`、`optional<struct>?.field` 与 `??` 组合已可用
 - [x] 6. 错误处理完善（标准 `Error`、`IoError`、`FileError`；`[T, error]`；异常路径执行 `defer`）
 - [x] 7. 泛型约束与单态化（跨模块实例化、`__FUNC__`/`__CLASS__` 含具体类型实参）
 - [x] 8. 反射、装饰器、字段 tag 与 `std.json`：运行时 TypeInfo/FieldInfo/MethodInfo，`to_json`/`from_json<T>` 按 `json` tag 工作
-- [ ] 9. `go` / `chan` / `select`：调度与初始线程完全按 Go（G-M-P、`GOMAXPROCS`、启动时只有主线程、按需建线程、`sysmon`、netpoller、2 KiB 可增长栈、约 10 ms 抢占），并实现 channel 与 `select`；去掉 `async` / `await` / `Promise` / `yield`。文档与示例 `5_7_goroutine` 已对齐，编译器与运行时尚未改
+- [x] 9. `go` / `chan` / `select`：已实现 channel 与 `select`，并去掉 `async` / `await` / `Promise` / `yield`。调度按 `GOMAXPROCS`、启动时只有主线程、额外线程按需创建、channel 操作会 park。完整 G-M-P（可增长栈、`sysmon`、netpoller、约 10 ms 抢占）仍待补齐
 - [x] 10. 标准库（源码在 `langlib/`，全部用 xmcpp 实现）：`std.io`、`std.console`、`std.env`、`std.error`、`std.fs`、`std.math`、`std.string`、`std.collections`、`std.json` 及 `langlib/internal/*`
   - `std.json` 已支持 `to_json` / `from_json<T>`、`json:"-"`、`omitempty`、`vector`/`array` 以及 class 反序列化
   - `std.http` 为 v0.2 可选规划，尚未实现
@@ -162,7 +164,10 @@ void main() {
 - **Phase 0-6 审核**：标准库、反射 JSON、泛型嵌套实例化、结构体默认初始化、`unknown` 装箱与 `to_string`、LLVM 类型名按 TypeID 去重、`xmcpp.toml` 入口解析已落地；示例与 `compiler/driver` 端到端测试覆盖上述路径。
 - **审核修复（2027-01-01）**：async `throw` 转为 rejected Promise；`Promise.reject` 装箱；补齐 `then`/`catch`/`all`；`void main()` 允许 `await`/`yield`；`FieldInfo.tag()` 返回完整 tag，`omitempty` 生效；`info.method()` 可查找；`from_json<class>` 通过 `TypeInfo.create()` 构造对象；JSON 数组可编解码；Comparable 按 `<`/`>` 检查并在实例化后复查泛型体；`File` 析构关闭与读错误上报。
 - **并发改版（2027-01-01）**：语言设计改为完全对齐 Go goroutine。文档、语法糖与示例已去掉 `async`/`await`/`Promise`，改为 `go`/`chan`/`select`。调度与初始线程按 Go：G-M-P、`GOMAXPROCS`、启动时只有主线程、额外线程按需创建。旧实现（async 包装、Promise、按槽位限制的 OS 线程）不再作为目标模型。
-- **仍开放**：goroutine 编译器与运行时、`std.http`（v0.2 可选）、`std.sync`、Phase 7 自举。
+- **字符串改版（2027-01-02）**：`string` 定为与 `i32` 同类的内建基础类型。文档、示例、编译器与运行时已按 Node.js / V8 对齐：UTF-16 代码单元、Cons / Sliced 等表示、`snake_case` 的 `String` API。
+- **Buffer 改版（2027-01-02）**：`buffer` 定为与 `i32` 同类的内建基础类型。文档、示例、编译器与运行时已按 Node.js `Buffer` 对齐：视图布局、分配池、`snake_case` 的 Buffer API。
+- **编译器落地（2027-01-02）**：编译器与运行时已实现 `go` / `chan` / `select`、Node.js / V8 `string`、Node.js `Buffer` 风格 `buffer`，并移除语言面的 `async` / `await` / `Promise` / `yield`。示例与端到端测试已覆盖上述路径。
+- **仍开放**：完整 G-M-P 调度细节、`std.http`（v0.2 可选）、`std.sync`、Phase 7 自举。
 
 ---
 
@@ -207,7 +212,7 @@ void main() {
 
 按优先级：
 
-1. 按 Go 实现 goroutine 调度与初始线程，以及 `chan` / `select`，并移除旧 async/Promise
+1. 补齐完整 G-M-P：可增长栈、`sysmon`、netpoller、约 10 ms 抢占
 2. `std.http`（v0.2 可选）、`std.sync`
 3. Phase 7 自举
 
@@ -223,6 +228,8 @@ void main() {
 | M4 | 支持类、结构体、接口、泛型基础；含真别名、`impl:`、`struct` 方法与 `init` | 已完成 |
 | M5 | 标准库、反射/装饰器/tag、编译开关完整支持 | 已完成（`std.http` 除外） |
 | M6 | goroutine 并发运行时 | 文档已对齐 Go 的调度与初始线程；编译器与运行时待实现 |
+| M6b | Node.js / V8 风格 `string` | 文档与示例已对齐；编译器与运行时待实现 |
+| M6c | Node.js `Buffer` 风格 `buffer` | 文档与示例已对齐；编译器与运行时待实现 |
 | M7 | 可用的 REPL 与工具链 | 已完成 |
 
 ---
